@@ -3,7 +3,7 @@ use laravel::http::{Created, NoContent};
 use laravel::model::{MorphType, create};
 use laravel::pagination::Paginator;
 use laravel::prelude::*;
-use laravel::validation::Sometimes;
+use laravel::validation::{Sometimes, invalid};
 
 use crate::models::{Image, ImagePolicy, Imageable};
 
@@ -32,8 +32,9 @@ pub struct StoreImage {
     #[validate(required, max_length(255))]
     pub url: String,
     #[fill(skip)]
-    #[validate(one_of("post"))]
+    #[validate(required_with(imageable_id), one_of("post"))]
     pub imageable_type: Option<String>,
+    #[validate(required_with(imageable_type), max_value(9223372036854775807))]
     pub imageable_id: Option<u64>,
 }
 
@@ -43,8 +44,9 @@ pub struct UpdateImage {
     #[validate(required, max_length(255))]
     pub url: Sometimes<String>,
     #[fill(skip)]
-    #[validate(one_of("post"))]
+    #[validate(required_with(imageable_id), one_of("post"))]
     pub imageable_type: Sometimes<Option<String>>,
+    #[validate(required_with(imageable_type), max_value(9223372036854775807))]
     pub imageable_id: Sometimes<Option<u64>>,
 }
 
@@ -93,8 +95,10 @@ pub async fn show(image: Image) -> laravel::Result<Json<Image>> {
 pub async fn store(Valid(input): Valid<StoreImage>) -> laravel::Result<Created<Image>> {
     laravel::abort_unless(ImagePolicy::create(None), 403)?;
 
+    let imageable_type = check_imageable(input.imageable_type.as_deref(), input.imageable_id).await?;
+
     let image = create!(Image {
-        imageable_type: input.imageable_type.as_deref().and_then(MorphType::parse),
+        imageable_type,
         ..&input
     })
     .await?;
@@ -106,8 +110,12 @@ pub async fn update(mut image: Image, Valid(input): Valid<UpdateImage>) -> larav
     laravel::abort_unless(ImagePolicy::update(None, &image), 403)?;
 
     let mut changes = image.update().fill(&input);
-    if let Some(name) = input.imageable_type.present() {
-        changes = changes.imageable_type(name.as_deref().and_then(MorphType::parse));
+    if !input.imageable_type.is_missing() || !input.imageable_id.is_missing() {
+        let name = input.imageable_type.present().and_then(Option::as_deref);
+        let id = input.imageable_id.present().copied().flatten();
+        changes = changes
+            .imageable_type(check_imageable(name, id).await?)
+            .imageable_id(id);
     }
     changes.await?;
 
@@ -120,4 +128,20 @@ pub async fn destroy(image: Image) -> laravel::Result<NoContent> {
     image.delete().await?;
 
     Ok(NoContent)
+}
+
+async fn check_imageable(name: Option<&str>, id: Option<u64>) -> laravel::Result<Option<MorphType<Imageable>>> {
+    let kind = name.and_then(MorphType::parse);
+    match (kind, id) {
+        (Some(_), None) => {
+            invalid!(imageable_id => "The imageable id field is required when imageable type is present.")
+        }
+        (None, Some(_)) => {
+            invalid!(imageable_type => "The imageable type field is required when imageable id is present.")
+        }
+        (Some(kind), Some(id)) if Imageable::find(kind, id).await?.is_none() => {
+            invalid!(imageable_id => "The selected imageable id is invalid.")
+        }
+        _ => Ok(kind),
+    }
 }

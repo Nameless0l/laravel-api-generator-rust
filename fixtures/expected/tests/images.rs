@@ -145,6 +145,42 @@ async fn missing_fields_are_rejected(app: Application) {
 }
 
 #[laravel::test]
+async fn an_unknown_imageable_id_is_rejected(app: Application) -> laravel::Result<()> {
+    let mut payload = valid_payload().await?;
+    payload["imageable_type"] = json!("post");
+    payload["imageable_id"] = json!(0);
+
+    app.post("/api/images")
+        .json(&payload)
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["imageable_id"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_incomplete_imageable_is_rejected(app: Application) -> laravel::Result<()> {
+    let image = Image::factory().create().await?;
+    let mut payload = valid_payload().await?;
+    payload["imageable_type"] = json!("post");
+    payload["imageable_id"] = json!(null);
+
+    app.post("/api/images")
+        .json(&payload)
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["imageable_id"]);
+    app.patch(format!("/api/images/{}", image.id))
+        .json(json!({ "imageable_type": "post" }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["imageable_id"]);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_existing_image_is_updated(app: Application) -> laravel::Result<()> {
     let image = Image::factory().create().await?;
 

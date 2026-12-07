@@ -149,6 +149,78 @@ async fn missing_fields_are_rejected(app: Application) {
 }
 
 #[laravel::test]
+async fn an_unknown_subject_id_is_rejected(app: Application) -> laravel::Result<()> {
+    let mut payload = valid_payload().await?;
+    payload["subject_type"] = json!("branch");
+    payload["subject_id"] = json!("00000000-0000-0000-0000-000000000000");
+
+    app.post("/api/notes")
+        .json(&payload)
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["subject_id"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_incomplete_subject_is_rejected(app: Application) -> laravel::Result<()> {
+    let note = Note::factory().create().await?;
+    let mut payload = valid_payload().await?;
+    payload["subject_type"] = json!("branch");
+    payload["subject_id"] = json!(null);
+
+    app.post("/api/notes")
+        .json(&payload)
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["subject_id"]);
+    app.patch(format!("/api/notes/{}", note.id))
+        .json(json!({ "subject_type": "branch" }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["subject_id"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unknown_source_id_is_rejected(app: Application) -> laravel::Result<()> {
+    let mut payload = valid_payload().await?;
+    payload["source_type"] = json!("book");
+    payload["source_id"] = json!("missing");
+
+    app.post("/api/notes")
+        .json(&payload)
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["source_id"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_incomplete_source_is_rejected(app: Application) -> laravel::Result<()> {
+    let note = Note::factory().create().await?;
+    let mut payload = valid_payload().await?;
+    payload["source_type"] = json!("book");
+    payload["source_id"] = json!(null);
+
+    app.post("/api/notes")
+        .json(&payload)
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["source_id"]);
+    app.patch(format!("/api/notes/{}", note.id))
+        .json(json!({ "source_type": "book" }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["source_id"]);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_existing_note_is_updated(app: Application) -> laravel::Result<()> {
     let note = Note::factory().create().await?;
 

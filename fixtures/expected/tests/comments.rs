@@ -145,6 +145,42 @@ async fn missing_fields_are_rejected(app: Application) {
 }
 
 #[laravel::test]
+async fn an_unknown_commentable_id_is_rejected(app: Application) -> laravel::Result<()> {
+    let mut payload = valid_payload().await?;
+    payload["commentable_type"] = json!("post");
+    payload["commentable_id"] = json!(0);
+
+    app.post("/api/comments")
+        .json(&payload)
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["commentable_id"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_incomplete_commentable_is_rejected(app: Application) -> laravel::Result<()> {
+    let comment = Comment::factory().create().await?;
+    let mut payload = valid_payload().await?;
+    payload["commentable_type"] = json!("post");
+    payload["commentable_id"] = json!(null);
+
+    app.post("/api/comments")
+        .json(&payload)
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["commentable_id"]);
+    app.patch(format!("/api/comments/{}", comment.id))
+        .json(json!({ "commentable_type": "post" }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["commentable_id"]);
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_existing_comment_is_updated(app: Application) -> laravel::Result<()> {
     let comment = Comment::factory().create().await?;
 

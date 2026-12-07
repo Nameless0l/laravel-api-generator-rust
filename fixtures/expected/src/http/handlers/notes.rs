@@ -4,7 +4,7 @@ use laravel::model::{MorphType, create};
 use laravel::pagination::Paginator;
 use laravel::prelude::*;
 use laravel::str::Uuid;
-use laravel::validation::Sometimes;
+use laravel::validation::{Sometimes, invalid};
 
 use crate::models::{Note, NotePolicy, Source, Subject};
 
@@ -35,13 +35,14 @@ pub struct StoreNote {
     #[validate(required)]
     pub body: String,
     #[fill(skip)]
-    #[validate(one_of("branch"))]
+    #[validate(required_with(subject_id), one_of("branch"))]
     pub subject_type: Option<String>,
+    #[validate(required_with(subject_type))]
     pub subject_id: Option<Uuid>,
     #[fill(skip)]
-    #[validate(one_of("book"))]
+    #[validate(required_with(source_id), one_of("book"))]
     pub source_type: Option<String>,
-    #[validate(max_length(255))]
+    #[validate(required_with(source_type), max_length(255))]
     pub source_id: Option<String>,
 }
 
@@ -51,13 +52,14 @@ pub struct UpdateNote {
     #[validate(required)]
     pub body: Sometimes<String>,
     #[fill(skip)]
-    #[validate(one_of("branch"))]
+    #[validate(required_with(subject_id), one_of("branch"))]
     pub subject_type: Sometimes<Option<String>>,
+    #[validate(required_with(subject_type))]
     pub subject_id: Sometimes<Option<Uuid>>,
     #[fill(skip)]
-    #[validate(one_of("book"))]
+    #[validate(required_with(source_id), one_of("book"))]
     pub source_type: Sometimes<Option<String>>,
-    #[validate(max_length(255))]
+    #[validate(required_with(source_type), max_length(255))]
     pub source_id: Sometimes<Option<String>>,
 }
 
@@ -110,9 +112,12 @@ pub async fn show(note: Note) -> laravel::Result<Json<Note>> {
 pub async fn store(Valid(input): Valid<StoreNote>) -> laravel::Result<Created<Note>> {
     laravel::abort_unless(NotePolicy::create(None), 403)?;
 
+    let subject_type = check_subject(input.subject_type.as_deref(), input.subject_id).await?;
+    let source_type = check_source(input.source_type.as_deref(), input.source_id.as_deref()).await?;
+
     let note = create!(Note {
-        subject_type: input.subject_type.as_deref().and_then(MorphType::parse),
-        source_type: input.source_type.as_deref().and_then(MorphType::parse),
+        subject_type,
+        source_type,
         ..&input
     })
     .await?;
@@ -124,11 +129,15 @@ pub async fn update(mut note: Note, Valid(input): Valid<UpdateNote>) -> laravel:
     laravel::abort_unless(NotePolicy::update(None, &note), 403)?;
 
     let mut changes = note.update().fill(&input);
-    if let Some(name) = input.subject_type.present() {
-        changes = changes.subject_type(name.as_deref().and_then(MorphType::parse));
+    if !input.subject_type.is_missing() || !input.subject_id.is_missing() {
+        let name = input.subject_type.present().and_then(Option::as_deref);
+        let id = input.subject_id.present().copied().flatten();
+        changes = changes.subject_type(check_subject(name, id).await?).subject_id(id);
     }
-    if let Some(name) = input.source_type.present() {
-        changes = changes.source_type(name.as_deref().and_then(MorphType::parse));
+    if !input.source_type.is_missing() || !input.source_id.is_missing() {
+        let name = input.source_type.present().and_then(Option::as_deref);
+        let id = input.source_id.present().and_then(Option::as_deref);
+        changes = changes.source_type(check_source(name, id).await?).source_id(id);
     }
     changes.await?;
 
@@ -141,4 +150,28 @@ pub async fn destroy(note: Note) -> laravel::Result<NoContent> {
     note.delete().await?;
 
     Ok(NoContent)
+}
+
+async fn check_subject(name: Option<&str>, id: Option<Uuid>) -> laravel::Result<Option<MorphType<Subject>>> {
+    let kind = name.and_then(MorphType::parse);
+    match (kind, id) {
+        (Some(_), None) => invalid!(subject_id => "The subject id field is required when subject type is present."),
+        (None, Some(_)) => invalid!(subject_type => "The subject type field is required when subject id is present."),
+        (Some(kind), Some(id)) if Subject::find(kind, id).await?.is_none() => {
+            invalid!(subject_id => "The selected subject id is invalid.")
+        }
+        _ => Ok(kind),
+    }
+}
+
+async fn check_source(name: Option<&str>, id: Option<&str>) -> laravel::Result<Option<MorphType<Source>>> {
+    let kind = name.and_then(MorphType::parse);
+    match (kind, id) {
+        (Some(_), None) => invalid!(source_id => "The source id field is required when source type is present."),
+        (None, Some(_)) => invalid!(source_type => "The source type field is required when source id is present."),
+        (Some(kind), Some(id)) if Source::find(kind, id.to_owned()).await?.is_none() => {
+            invalid!(source_id => "The selected source id is invalid.")
+        }
+        _ => Ok(kind),
+    }
 }
