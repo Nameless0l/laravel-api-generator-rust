@@ -102,7 +102,7 @@ The generated policies allow everyone. Change them in `src/models/post.rs` befor
 
 Add `nullable`, `unique`, `primary` or `default=value` after the type. The mapping form takes the same settings and the validation `rules` you know from Laravel, as in `{ type: string, rules: 'min:3|max:40' }`.
 
-A `string` holds 255 characters and a `decimal` 8 digits, 2 of them after the point. Larger values are refused with a `422`. A larger `max` widens the column: `{ type: decimal, rules: 'min:0|max:100000000' }`. Past 1000 characters a `string` becomes a text, and past 32 bits an `integer` becomes a `bigint`. MySQL cannot index long texts, so a `unique` string stops at 768 characters and a `primary` one at 255.
+A `string` holds 255 characters and a `decimal` 8 digits, 2 of them after the point. Larger values are refused with a `422`. A larger `max` widens the column: `{ type: decimal, rules: 'min:0|max:100000000' }`. Past 1000 characters a `string` becomes a text, and past 32 bits an `integer` becomes a `bigint`. MySQL cannot index long texts, so a `unique` string or text stops at 768 characters and a `primary` string at 255.
 
 A `date` is sent as `2026-01-31`, a `time` as `09:30:00` and a `datetime` with its offset, `2026-01-31T09:30:00Z`. A `json` field takes an object or a list.
 
