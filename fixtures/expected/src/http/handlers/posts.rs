@@ -1,4 +1,4 @@
-use laravel::db::col;
+use laravel::db::{self, col};
 use laravel::http::{Created, NoContent};
 use laravel::model::{create, update};
 use laravel::numeric::Decimal;
@@ -9,8 +9,8 @@ use laravel::validation::Sometimes;
 
 use crate::models::{Category, Post, PostPolicy, PostStatus, Tag};
 
-const PER_PAGE: u64 = 15;
-const MAX_PER_PAGE: u64 = 100;
+const PER_PAGE: i64 = 15;
+const MAX_PER_PAGE: i64 = 100;
 const SORTABLE: &[&str] = &[
     "id",
     "category_id",
@@ -30,7 +30,7 @@ pub struct PostIndex {
     #[default]
     pub filter: serde_json::Map<String, serde_json::Value>,
     pub sort: Option<String>,
-    pub per_page: Option<u64>,
+    pub per_page: Option<i64>,
 }
 
 #[laravel::input(fills = Post)]
@@ -114,7 +114,7 @@ pub async fn index(Query(query): Query<PostIndex>) -> laravel::Result<Json<Pagin
         }
     }
 
-    let per_page = query.per_page.unwrap_or(PER_PAGE).clamp(1, MAX_PER_PAGE);
+    let per_page = query.per_page.unwrap_or(PER_PAGE).clamp(1, MAX_PER_PAGE) as u64;
     let posts = posts.order_by(Post::id.desc()).paginate(per_page).await?;
 
     Ok(Json(posts.with_query_string()))
@@ -129,10 +129,15 @@ pub async fn show(post: Post) -> laravel::Result<Json<Post>> {
 pub async fn store(Valid(input): Valid<StorePost>) -> laravel::Result<Created<Post>> {
     laravel::abort_unless(PostPolicy::create(None), 403)?;
 
-    let post = create!(Post { ..&input }).await?;
-    if let Some(ids) = input.tag_ids.present() {
-        post.tags().sync(ids).await?;
-    }
+    let post = db::transaction(async |_| {
+        let post = create!(Post { ..&input }).await?;
+        if let Some(ids) = input.tag_ids.present() {
+            post.tags().sync(ids).await?;
+        }
+
+        Ok(post)
+    })
+    .await?;
 
     Ok(Created(post))
 }
@@ -140,10 +145,15 @@ pub async fn store(Valid(input): Valid<StorePost>) -> laravel::Result<Created<Po
 pub async fn update(mut post: Post, Valid(input): Valid<UpdatePost>) -> laravel::Result<Json<Post>> {
     laravel::abort_unless(PostPolicy::update(None, &post), 403)?;
 
-    update!(post { ..&input }).await?;
-    if let Some(ids) = input.tag_ids.present() {
-        post.tags().sync(ids).await?;
-    }
+    db::transaction(async |_| {
+        update!(post { ..&input }).await?;
+        if let Some(ids) = input.tag_ids.present() {
+            post.tags().sync(ids).await?;
+        }
+
+        Ok(())
+    })
+    .await?;
 
     Ok(Json(post))
 }

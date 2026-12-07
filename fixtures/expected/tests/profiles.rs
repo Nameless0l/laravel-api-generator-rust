@@ -6,6 +6,8 @@ async fn valid_payload() -> laravel::Result<serde_json::Value> {
 
     Ok(json!({
         "author_id": author.id,
+        "bio": "Sample",
+        "website": "https://example.com/sample",
     }))
 }
 
@@ -82,6 +84,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/profiles?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -125,6 +131,8 @@ async fn a_new_profile_is_created(app: Application) -> laravel::Result<()> {
 
     let stored = json!({
         "author_id": payload["author_id"],
+        "bio": payload["bio"],
+        "website": payload["website"],
     });
     app.assert_database_has("profiles", stored).await;
 

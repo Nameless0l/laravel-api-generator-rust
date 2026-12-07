@@ -7,7 +7,9 @@ async fn valid_payload() -> laravel::Result<serde_json::Value> {
     Ok(json!({
         "manager_id": manager.id,
         "name": "Sample",
+        "address": "Sample",
         "opens_at": "09:30:00",
+        "closes_at": "09:30:00",
     }))
 }
 
@@ -84,6 +86,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/branches?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -130,6 +136,7 @@ async fn a_new_branch_is_created(app: Application) -> laravel::Result<()> {
     let stored = json!({
         "manager_id": payload["manager_id"],
         "name": payload["name"],
+        "address": payload["address"],
     });
     app.assert_database_has("branches", stored).await;
 
@@ -174,6 +181,8 @@ async fn staff_are_synced(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok();
     app.assert_database_count("branch_user", 1).await;
+    app.assert_database_has("branch_user", json!({ "user_id": related[0].id }))
+        .await;
 
     Ok(())
 }

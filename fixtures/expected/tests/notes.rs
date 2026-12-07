@@ -87,6 +87,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/notes?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -216,6 +220,52 @@ async fn an_incomplete_source_is_rejected(app: Application) -> laravel::Result<(
         .await
         .assert_unprocessable()
         .assert_invalid(&["source_id"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_subject_is_changed_then_emptied(app: Application) -> laravel::Result<()> {
+    let note = Note::factory().create().await?;
+    let related = Branch::factory().count(2).create().await?;
+
+    for payload in [
+        json!({ "subject_type": "branch", "subject_id": related[1].uuid }),
+        json!({ "subject_type": null, "subject_id": null }),
+    ] {
+        app.patch(format!("/api/notes/{}", note.id))
+            .json(&payload)
+            .await
+            .assert_ok()
+            .assert_json(&payload);
+        app.get(format!("/api/notes/{}", note.id))
+            .await
+            .assert_ok()
+            .assert_json(&payload);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_source_is_changed_then_emptied(app: Application) -> laravel::Result<()> {
+    let note = Note::factory().create().await?;
+    let related = Book::factory().count(2).create().await?;
+
+    for payload in [
+        json!({ "source_type": "book", "source_id": related[1].isbn }),
+        json!({ "source_type": null, "source_id": null }),
+    ] {
+        app.patch(format!("/api/notes/{}", note.id))
+            .json(&payload)
+            .await
+            .assert_ok()
+            .assert_json(&payload);
+        app.get(format!("/api/notes/{}", note.id))
+            .await
+            .assert_ok()
+            .assert_json(&payload);
+    }
 
     Ok(())
 }

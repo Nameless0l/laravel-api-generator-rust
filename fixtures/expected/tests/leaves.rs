@@ -80,6 +80,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/leaves?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }

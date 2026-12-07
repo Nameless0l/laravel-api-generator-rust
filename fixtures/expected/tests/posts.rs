@@ -7,6 +7,13 @@ async fn valid_payload() -> laravel::Result<serde_json::Value> {
     Ok(json!({
         "category_id": category.id,
         "title": "Sample",
+        "content": "Sample",
+        "status": "published",
+        "views": 1,
+        "price": "9.99",
+        "published_on": "2026-01-31",
+        "meta": { "key": "value" },
+        "featured": true,
     }))
 }
 
@@ -83,6 +90,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/posts?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -127,6 +138,10 @@ async fn a_new_post_is_created(app: Application) -> laravel::Result<()> {
     let stored = json!({
         "category_id": payload["category_id"],
         "title": payload["title"],
+        "content": payload["content"],
+        "status": payload["status"],
+        "views": payload["views"],
+        "featured": payload["featured"],
     });
     app.assert_database_has("posts", stored).await;
 
@@ -185,6 +200,8 @@ async fn tags_are_synced(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok();
     app.assert_database_count("post_tag", 1).await;
+    app.assert_database_has("post_tag", json!({ "tag_id": related[0].id }))
+        .await;
 
     Ok(())
 }

@@ -5,7 +5,6 @@ use laravel::time::Timestamp;
 use crate::models::{Post, User};
 
 #[morph]
-#[allow(clippy::large_enum_variant)]
 pub enum Imageable {
     Post(Post),
 }

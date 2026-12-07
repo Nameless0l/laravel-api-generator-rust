@@ -48,6 +48,9 @@ pub struct VideoFactory;
 
 impl VideoFactory {
     fn definition(fake: &mut Faker) -> impl IntoCreate<Video> {
-        create!(Video { title: fake.sentence() })
+        create!(Video {
+            title: fake.sentence(),
+            type_: fake.word(),
+        })
     }
 }

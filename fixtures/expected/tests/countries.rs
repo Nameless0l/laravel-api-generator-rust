@@ -77,6 +77,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/countries?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -138,10 +142,9 @@ async fn missing_fields_are_rejected(app: Application) {
 
 #[laravel::test]
 async fn a_duplicate_value_is_rejected(app: Application) -> laravel::Result<()> {
-    let existing = Country::factory().create().await?;
-    let mut payload = valid_payload();
-    payload["code"] = json!(existing.code);
+    let payload = valid_payload();
 
+    app.post("/api/countries").json(&payload).await.assert_created();
     app.post("/api/countries")
         .json(&payload)
         .await

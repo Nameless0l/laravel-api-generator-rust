@@ -6,13 +6,11 @@ use laravel::time::Timestamp;
 use crate::models::{Book, Branch, User};
 
 #[morph]
-#[allow(clippy::large_enum_variant)]
 pub enum Subject {
     Branch(Branch),
 }
 
 #[morph]
-#[allow(clippy::large_enum_variant)]
 pub enum Source {
     Book(Book),
 }

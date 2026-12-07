@@ -87,6 +87,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/books?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -176,15 +180,20 @@ async fn an_unknown_parent_is_rejected(app: Application) -> laravel::Result<()> 
 
 #[laravel::test]
 async fn a_duplicate_value_is_rejected(app: Application) -> laravel::Result<()> {
-    let existing = Book::factory().create().await?;
-    let mut payload = valid_payload().await?;
-    payload["barcode"] = json!(existing.barcode);
+    let payload = valid_payload().await?;
 
+    app.post("/api/books").json(&payload).await.assert_created();
     app.post("/api/books")
         .json(&payload)
         .await
         .assert_unprocessable()
-        .assert_invalid(&["barcode"]);
+        .assert_invalid(&["isbn", "barcode"]);
+
+    let book = Book::query().first_or_fail().await?;
+    app.patch(format!("/api/books/{}", book.isbn))
+        .json(&payload)
+        .await
+        .assert_ok();
 
     Ok(())
 }
@@ -204,6 +213,8 @@ async fn genres_are_synced(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok();
     app.assert_database_count("book_genre", 1).await;
+    app.assert_database_has("book_genre", json!({ "genre_code": related[0].code }))
+        .await;
 
     Ok(())
 }
@@ -223,6 +234,8 @@ async fn side_genres_are_synced(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok();
     app.assert_database_count("book_side_genre", 1).await;
+    app.assert_database_has("book_side_genre", json!({ "genre_code": related[0].code }))
+        .await;
 
     Ok(())
 }

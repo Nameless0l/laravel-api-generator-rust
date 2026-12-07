@@ -44,6 +44,9 @@ pub struct APIKeyFactory;
 
 impl APIKeyFactory {
     fn definition(fake: &mut Faker) -> impl IntoCreate<APIKey> {
-        create!(APIKey { secret: fake.word() })
+        create!(APIKey {
+            secret: fake.word(),
+            revoked: fake.boolean(50),
+        })
     }
 }

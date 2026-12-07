@@ -1,4 +1,4 @@
-use laravel::db::col;
+use laravel::db::{self, col};
 use laravel::http::{Created, NoContent};
 use laravel::model::{create, update};
 use laravel::pagination::Paginator;
@@ -9,8 +9,8 @@ use laravel::validation::Sometimes;
 
 use crate::models::{Branch, BranchPolicy, User};
 
-const PER_PAGE: u64 = 15;
-const MAX_PER_PAGE: u64 = 100;
+const PER_PAGE: i64 = 15;
+const MAX_PER_PAGE: i64 = 100;
 const SORTABLE: &[&str] = &[
     "uuid",
     "manager_id",
@@ -27,7 +27,7 @@ pub struct BranchIndex {
     #[default]
     pub filter: serde_json::Map<String, serde_json::Value>,
     pub sort: Option<String>,
-    pub per_page: Option<u64>,
+    pub per_page: Option<i64>,
 }
 
 #[laravel::input(fills = Branch)]
@@ -94,7 +94,7 @@ pub async fn index(Query(query): Query<BranchIndex>) -> laravel::Result<Json<Pag
         }
     }
 
-    let per_page = query.per_page.unwrap_or(PER_PAGE).clamp(1, MAX_PER_PAGE);
+    let per_page = query.per_page.unwrap_or(PER_PAGE).clamp(1, MAX_PER_PAGE) as u64;
     let branches = branches.order_by(Branch::uuid.desc()).paginate(per_page).await?;
 
     Ok(Json(branches.with_query_string()))
@@ -109,10 +109,15 @@ pub async fn show(branch: Branch) -> laravel::Result<Json<Branch>> {
 pub async fn store(Valid(input): Valid<StoreBranch>) -> laravel::Result<Created<Branch>> {
     laravel::abort_unless(BranchPolicy::create(None), 403)?;
 
-    let branch = create!(Branch { ..&input }).await?;
-    if let Some(ids) = input.user_ids.present() {
-        branch.staff().sync(ids).await?;
-    }
+    let branch = db::transaction(async |_| {
+        let branch = create!(Branch { ..&input }).await?;
+        if let Some(ids) = input.user_ids.present() {
+            branch.staff().sync(ids).await?;
+        }
+
+        Ok(branch)
+    })
+    .await?;
 
     Ok(Created(branch))
 }
@@ -120,10 +125,15 @@ pub async fn store(Valid(input): Valid<StoreBranch>) -> laravel::Result<Created<
 pub async fn update(mut branch: Branch, Valid(input): Valid<UpdateBranch>) -> laravel::Result<Json<Branch>> {
     laravel::abort_unless(BranchPolicy::update(None, &branch), 403)?;
 
-    update!(branch { ..&input }).await?;
-    if let Some(ids) = input.user_ids.present() {
-        branch.staff().sync(ids).await?;
-    }
+    db::transaction(async |_| {
+        update!(branch { ..&input }).await?;
+        if let Some(ids) = input.user_ids.present() {
+            branch.staff().sync(ids).await?;
+        }
+
+        Ok(())
+    })
+    .await?;
 
     Ok(Json(branch))
 }

@@ -1,10 +1,12 @@
 use app::models::APIKey;
+use laravel::model::create;
 use laravel::testing::prelude::*;
 
 fn valid_payload() -> serde_json::Value {
     json!({
         "secret": "Samplexxxxxxxxxxxxxxxxxxxxxxxxxx",
         "secret_confirmation": "Samplexxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "revoked": true,
     })
 }
 
@@ -81,6 +83,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/a-p-i-keys?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -124,6 +130,7 @@ async fn a_new_a_p_i_key_is_created(app: Application) -> laravel::Result<()> {
 
     let stored = json!({
         "secret": payload["secret"],
+        "revoked": payload["revoked"],
     });
     app.assert_database_has("a_p_i_keys", stored).await;
 
@@ -141,7 +148,7 @@ async fn missing_fields_are_rejected(app: Application) {
 
 #[laravel::test]
 async fn an_existing_a_p_i_key_is_updated(app: Application) -> laravel::Result<()> {
-    let a_p_i_key = APIKey::factory().create().await?;
+    let a_p_i_key = create!(APIKey::factory() { revoked: false }).await?;
 
     app.patch(format!("/api/a-p-i-keys/{}", a_p_i_key.id))
         .json(json!({ "revoked": true }))

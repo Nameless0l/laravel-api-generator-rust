@@ -46,9 +46,11 @@ impl ProfilePolicy {
 pub struct ProfileFactory;
 
 impl ProfileFactory {
-    fn definition(_fake: &mut Faker) -> impl IntoCreate<Profile> {
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Profile> {
         create!(Profile {
             author: Author::factory(),
+            bio: fake.paragraph(),
+            website: fake.url(),
         })
     }
 }

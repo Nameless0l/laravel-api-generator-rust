@@ -76,6 +76,13 @@ impl PostFactory {
         create!(Post {
             category: Category::factory(),
             title: fake.sentence(),
+            content: fake.paragraph(),
+            status: fake.pick(&[PostStatus::Draft, PostStatus::Published]),
+            views: fake.number(1..=1000),
+            price: fake.decimal(1..=999, 2),
+            published_on: fake.past_date(365.days()),
+            meta: serde_json::json!({}),
+            featured: fake.boolean(50),
         })
     }
 }

@@ -1,4 +1,5 @@
-use app::models::{Book, Loan, User};
+use app::models::{Book, Loan, LoanStatus, User};
+use laravel::model::create;
 use laravel::testing::prelude::*;
 
 async fn valid_payload() -> laravel::Result<serde_json::Value> {
@@ -9,6 +10,8 @@ async fn valid_payload() -> laravel::Result<serde_json::Value> {
         "book_isbn": book.isbn,
         "reader_id": borrower.id,
         "status": "on_time",
+        "due_on": "2026-01-31",
+        "returned_at": "2026-01-31T09:30:00Z",
     }))
 }
 
@@ -85,6 +88,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/loans?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -175,7 +182,7 @@ async fn an_invalid_choice_is_rejected(app: Application) -> laravel::Result<()> 
 
 #[laravel::test]
 async fn an_existing_loan_is_updated(app: Application) -> laravel::Result<()> {
-    let loan = Loan::factory().create().await?;
+    let loan = create!(Loan::factory() { status: LoanStatus::OnTime }).await?;
 
     app.patch(format!("/api/loans/{}", loan.id))
         .json(json!({ "status": "Late fee" }))

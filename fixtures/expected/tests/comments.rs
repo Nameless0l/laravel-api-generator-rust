@@ -1,4 +1,4 @@
-use app::models::{Comment, Post};
+use app::models::{Comment, Post, Video};
 use laravel::testing::prelude::*;
 
 async fn valid_payload() -> laravel::Result<serde_json::Value> {
@@ -84,6 +84,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/comments?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -176,6 +180,29 @@ async fn an_incomplete_commentable_is_rejected(app: Application) -> laravel::Res
         .await
         .assert_unprocessable()
         .assert_invalid(&["commentable_id"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_commentable_is_changed_then_emptied(app: Application) -> laravel::Result<()> {
+    let comment = Comment::factory().create().await?;
+    let related = Video::factory().count(2).create().await?;
+
+    for payload in [
+        json!({ "commentable_type": "video", "commentable_id": related[1].id }),
+        json!({ "commentable_type": null, "commentable_id": null }),
+    ] {
+        app.patch(format!("/api/comments/{}", comment.id))
+            .json(&payload)
+            .await
+            .assert_ok()
+            .assert_json(&payload);
+        app.get(format!("/api/comments/{}", comment.id))
+            .await
+            .assert_ok()
+            .assert_json(&payload);
+    }
 
     Ok(())
 }

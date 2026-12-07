@@ -80,6 +80,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/categories?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -140,15 +144,20 @@ async fn missing_fields_are_rejected(app: Application) {
 
 #[laravel::test]
 async fn a_duplicate_value_is_rejected(app: Application) -> laravel::Result<()> {
-    let existing = Category::factory().create().await?;
-    let mut payload = valid_payload();
-    payload["name"] = json!(existing.name);
+    let payload = valid_payload();
 
+    app.post("/api/categories").json(&payload).await.assert_created();
     app.post("/api/categories")
         .json(&payload)
         .await
         .assert_unprocessable()
         .assert_invalid(&["name"]);
+
+    let category = Category::query().first_or_fail().await?;
+    app.patch(format!("/api/categories/{}", category.id))
+        .json(&payload)
+        .await
+        .assert_ok();
 
     Ok(())
 }

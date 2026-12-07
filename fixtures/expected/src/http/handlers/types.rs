@@ -7,8 +7,8 @@ use laravel::validation::Sometimes;
 
 use crate::models::{Type, TypePolicy};
 
-const PER_PAGE: u64 = 15;
-const MAX_PER_PAGE: u64 = 100;
+const PER_PAGE: i64 = 15;
+const MAX_PER_PAGE: i64 = 100;
 const SORTABLE: &[&str] = &["number", "query", "created_at", "updated_at"];
 
 #[laravel::query]
@@ -16,7 +16,7 @@ pub struct TypeIndex {
     #[default]
     pub filter: serde_json::Map<String, serde_json::Value>,
     pub sort: Option<String>,
-    pub per_page: Option<u64>,
+    pub per_page: Option<i64>,
 }
 
 #[laravel::input(fills = Type)]
@@ -61,7 +61,7 @@ pub async fn index(Query(query): Query<TypeIndex>) -> laravel::Result<Json<Pagin
         }
     }
 
-    let per_page = query.per_page.unwrap_or(PER_PAGE).clamp(1, MAX_PER_PAGE);
+    let per_page = query.per_page.unwrap_or(PER_PAGE).clamp(1, MAX_PER_PAGE) as u64;
     let types = types.order_by(Type::number.desc()).paginate(per_page).await?;
 
     Ok(Json(types.with_query_string()))

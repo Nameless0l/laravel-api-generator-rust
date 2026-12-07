@@ -148,6 +148,24 @@ async fn a_shown_comment_can_be_found_by_its_parent(app: Application) -> laravel
 }
 
 #[laravel::test]
+async fn a_shown_note_can_be_found_by_its_parents(app: Application) -> laravel::Result<()> {
+    let branch = Branch::factory().create().await?;
+    let book = Book::factory().create().await?;
+    let first = json!({
+        "body": "On a branch and a book",
+        "subject_type": "branch",
+        "subject_id": branch.uuid,
+        "source_type": "book",
+        "source_id": book.isbn,
+    });
+    let second = json!({ "body": "On nothing" });
+
+    assert_filters(&app, "notes", [first, second]).await;
+
+    Ok(())
+}
+
+#[laravel::test]
 async fn an_unusable_filter_does_not_cancel_the_others(app: Application) -> laravel::Result<()> {
     let posts = Post::factory().count(3).create().await?;
 

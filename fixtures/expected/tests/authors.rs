@@ -82,6 +82,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/authors?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -157,15 +161,20 @@ async fn an_unknown_parent_is_rejected(app: Application) -> laravel::Result<()> 
 
 #[laravel::test]
 async fn a_duplicate_value_is_rejected(app: Application) -> laravel::Result<()> {
-    let existing = Author::factory().create().await?;
-    let mut payload = valid_payload();
-    payload["email"] = json!(existing.email);
+    let payload = valid_payload();
 
+    app.post("/api/authors").json(&payload).await.assert_created();
     app.post("/api/authors")
         .json(&payload)
         .await
         .assert_unprocessable()
         .assert_invalid(&["email"]);
+
+    let author = Author::query().first_or_fail().await?;
+    app.patch(format!("/api/authors/{}", author.id))
+        .json(&payload)
+        .await
+        .assert_ok();
 
     Ok(())
 }

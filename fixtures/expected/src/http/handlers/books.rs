@@ -1,4 +1,4 @@
-use laravel::db::col;
+use laravel::db::{self, col};
 use laravel::http::{Created, NoContent};
 use laravel::model::{create, update};
 use laravel::numeric::Decimal;
@@ -10,8 +10,8 @@ use laravel::validation::Sometimes;
 
 use crate::models::{Author, Book, BookPolicy, Genre};
 
-const PER_PAGE: u64 = 15;
-const MAX_PER_PAGE: u64 = 100;
+const PER_PAGE: i64 = 15;
+const MAX_PER_PAGE: i64 = 100;
 const SORTABLE: &[&str] = &[
     "isbn",
     "author_id",
@@ -31,7 +31,7 @@ pub struct BookIndex {
     #[default]
     pub filter: serde_json::Map<String, serde_json::Value>,
     pub sort: Option<String>,
-    pub per_page: Option<u64>,
+    pub per_page: Option<i64>,
 }
 
 #[laravel::input(fills = Book)]
@@ -131,7 +131,7 @@ pub async fn index(Query(query): Query<BookIndex>) -> laravel::Result<Json<Pagin
         }
     }
 
-    let per_page = query.per_page.unwrap_or(PER_PAGE).clamp(1, MAX_PER_PAGE);
+    let per_page = query.per_page.unwrap_or(PER_PAGE).clamp(1, MAX_PER_PAGE) as u64;
     let books = books.order_by(Book::isbn.desc()).paginate(per_page).await?;
 
     Ok(Json(books.with_query_string()))
@@ -146,13 +146,18 @@ pub async fn show(book: Book) -> laravel::Result<Json<Book>> {
 pub async fn store(Valid(input): Valid<StoreBook>) -> laravel::Result<Created<Book>> {
     laravel::abort_unless(BookPolicy::create(None), 403)?;
 
-    let book = create!(Book { ..&input }).await?;
-    if let Some(ids) = input.genre_ids.present() {
-        book.genres().sync(ids).await?;
-    }
-    if let Some(ids) = input.side_genre_ids.present() {
-        book.side_genres().sync(ids).await?;
-    }
+    let book = db::transaction(async |_| {
+        let book = create!(Book { ..&input }).await?;
+        if let Some(ids) = input.genre_ids.present() {
+            book.genres().sync(ids).await?;
+        }
+        if let Some(ids) = input.side_genre_ids.present() {
+            book.side_genres().sync(ids).await?;
+        }
+
+        Ok(book)
+    })
+    .await?;
 
     Ok(Created(book))
 }
@@ -160,13 +165,18 @@ pub async fn store(Valid(input): Valid<StoreBook>) -> laravel::Result<Created<Bo
 pub async fn update(mut book: Book, Valid(input): Valid<UpdateBook>) -> laravel::Result<Json<Book>> {
     laravel::abort_unless(BookPolicy::update(None, &book), 403)?;
 
-    update!(book { ..&input }).await?;
-    if let Some(ids) = input.genre_ids.present() {
-        book.genres().sync(ids).await?;
-    }
-    if let Some(ids) = input.side_genre_ids.present() {
-        book.side_genres().sync(ids).await?;
-    }
+    db::transaction(async |_| {
+        update!(book { ..&input }).await?;
+        if let Some(ids) = input.genre_ids.present() {
+            book.genres().sync(ids).await?;
+        }
+        if let Some(ids) = input.side_genre_ids.present() {
+            book.side_genres().sync(ids).await?;
+        }
+
+        Ok(())
+    })
+    .await?;
 
     Ok(Json(book))
 }

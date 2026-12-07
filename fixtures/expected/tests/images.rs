@@ -84,6 +84,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/images?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -176,6 +180,29 @@ async fn an_incomplete_imageable_is_rejected(app: Application) -> laravel::Resul
         .await
         .assert_unprocessable()
         .assert_invalid(&["imageable_id"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn the_imageable_is_changed_then_emptied(app: Application) -> laravel::Result<()> {
+    let image = Image::factory().create().await?;
+    let related = Post::factory().count(2).create().await?;
+
+    for payload in [
+        json!({ "imageable_type": "post", "imageable_id": related[1].id }),
+        json!({ "imageable_type": null, "imageable_id": null }),
+    ] {
+        app.patch(format!("/api/images/{}", image.id))
+            .json(&payload)
+            .await
+            .assert_ok()
+            .assert_json(&payload);
+        app.get(format!("/api/images/{}", image.id))
+            .await
+            .assert_ok()
+            .assert_json(&payload);
+    }
 
     Ok(())
 }

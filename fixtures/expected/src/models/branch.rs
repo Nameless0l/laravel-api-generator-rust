@@ -61,7 +61,9 @@ impl BranchFactory {
         create!(Branch {
             manager: User::factory(),
             name: fake.word(),
+            address: fake.street_address(),
             opens_at: laravel::time::civil::time(fake.number(0..=23), fake.number(0..=59), fake.number(0..=59), 0),
+            closes_at: laravel::time::civil::time(fake.number(0..=23), fake.number(0..=59), fake.number(0..=59), 0),
         })
     }
 }

@@ -2,7 +2,9 @@ use app::models::Type;
 use laravel::testing::prelude::*;
 
 fn valid_payload() -> serde_json::Value {
-    json!({})
+    json!({
+        "query": "Sample",
+    })
 }
 
 #[laravel::test]
@@ -78,6 +80,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/types?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -119,7 +125,10 @@ async fn a_new_type_is_created(app: Application) -> laravel::Result<()> {
 
     app.post("/api/types").json(&payload).await.assert_created();
 
-    app.assert_database_count("types", 1).await;
+    let stored = json!({
+        "query": payload["query"],
+    });
+    app.assert_database_has("types", stored).await;
 
     Ok(())
 }

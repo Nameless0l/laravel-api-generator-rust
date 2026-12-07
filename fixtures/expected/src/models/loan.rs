@@ -73,6 +73,8 @@ impl LoanFactory {
             book: Book::factory(),
             borrower: User::factory(),
             status: fake.pick(&[LoanStatus::OnTime, LoanStatus::LateFee, LoanStatus::V2ndNotice]),
+            due_on: fake.past_date(365.days()),
+            returned_at: fake.past(30.days()),
         })
     }
 }

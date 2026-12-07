@@ -4,6 +4,7 @@ use laravel::testing::prelude::*;
 fn valid_payload() -> serde_json::Value {
     json!({
         "title": "Sample",
+        "type": "Sample",
     })
 }
 
@@ -80,6 +81,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/videos?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -123,6 +128,7 @@ async fn a_new_video_is_created(app: Application) -> laravel::Result<()> {
 
     let stored = json!({
         "title": payload["title"],
+        "type": payload["type"],
     });
     app.assert_database_has("videos", stored).await;
 

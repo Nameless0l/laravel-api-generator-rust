@@ -44,7 +44,7 @@ impl TypePolicy {
 pub struct TypeFactory;
 
 impl TypeFactory {
-    fn definition(_fake: &mut Faker) -> impl IntoCreate<Type> {
-        create!(Type {})
+    fn definition(fake: &mut Faker) -> impl IntoCreate<Type> {
+        create!(Type { query_: fake.word() })
     }
 }

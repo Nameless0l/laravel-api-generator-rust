@@ -1,4 +1,4 @@
-use laravel::db::col;
+use laravel::db::{self, col};
 use laravel::http::{Created, NoContent};
 use laravel::model::{create, update};
 use laravel::pagination::Paginator;
@@ -7,8 +7,8 @@ use laravel::validation::Sometimes;
 
 use crate::models::{Book, Genre, GenrePolicy};
 
-const PER_PAGE: u64 = 15;
-const MAX_PER_PAGE: u64 = 100;
+const PER_PAGE: i64 = 15;
+const MAX_PER_PAGE: i64 = 100;
 const SORTABLE: &[&str] = &["code", "parent_code", "label", "created_at", "updated_at"];
 
 #[laravel::query]
@@ -16,7 +16,7 @@ pub struct GenreIndex {
     #[default]
     pub filter: serde_json::Map<String, serde_json::Value>,
     pub sort: Option<String>,
-    pub per_page: Option<u64>,
+    pub per_page: Option<i64>,
 }
 
 #[laravel::input(fills = Genre)]
@@ -70,7 +70,7 @@ pub async fn index(Query(query): Query<GenreIndex>) -> laravel::Result<Json<Pagi
         }
     }
 
-    let per_page = query.per_page.unwrap_or(PER_PAGE).clamp(1, MAX_PER_PAGE);
+    let per_page = query.per_page.unwrap_or(PER_PAGE).clamp(1, MAX_PER_PAGE) as u64;
     let genres = genres.order_by(Genre::code.desc()).paginate(per_page).await?;
 
     Ok(Json(genres.with_query_string()))
@@ -85,10 +85,15 @@ pub async fn show(genre: Genre) -> laravel::Result<Json<Genre>> {
 pub async fn store(Valid(input): Valid<StoreGenre>) -> laravel::Result<Created<Genre>> {
     laravel::abort_unless(GenrePolicy::create(None), 403)?;
 
-    let genre = create!(Genre { ..&input }).await?;
-    if let Some(ids) = input.book_ids.present() {
-        genre.books().sync(ids).await?;
-    }
+    let genre = db::transaction(async |_| {
+        let genre = create!(Genre { ..&input }).await?;
+        if let Some(ids) = input.book_ids.present() {
+            genre.books().sync(ids).await?;
+        }
+
+        Ok(genre)
+    })
+    .await?;
 
     Ok(Created(genre))
 }
@@ -96,10 +101,15 @@ pub async fn store(Valid(input): Valid<StoreGenre>) -> laravel::Result<Created<G
 pub async fn update(mut genre: Genre, Valid(input): Valid<UpdateGenre>) -> laravel::Result<Json<Genre>> {
     laravel::abort_unless(GenrePolicy::update(None, &genre), 403)?;
 
-    update!(genre { ..&input }).await?;
-    if let Some(ids) = input.book_ids.present() {
-        genre.books().sync(ids).await?;
-    }
+    db::transaction(async |_| {
+        update!(genre { ..&input }).await?;
+        if let Some(ids) = input.book_ids.present() {
+            genre.books().sync(ids).await?;
+        }
+
+        Ok(())
+    })
+    .await?;
 
     Ok(Json(genre))
 }

@@ -80,6 +80,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/tags?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -140,15 +144,20 @@ async fn missing_fields_are_rejected(app: Application) {
 
 #[laravel::test]
 async fn a_duplicate_value_is_rejected(app: Application) -> laravel::Result<()> {
-    let existing = Tag::factory().create().await?;
-    let mut payload = valid_payload();
-    payload["name"] = json!(existing.name);
+    let payload = valid_payload();
 
+    app.post("/api/tags").json(&payload).await.assert_created();
     app.post("/api/tags")
         .json(&payload)
         .await
         .assert_unprocessable()
         .assert_invalid(&["name"]);
+
+    let tag = Tag::query().first_or_fail().await?;
+    app.patch(format!("/api/tags/{}", tag.id))
+        .json(&payload)
+        .await
+        .assert_ok();
 
     Ok(())
 }
@@ -168,6 +177,8 @@ async fn posts_are_synced(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok();
     app.assert_database_count("post_tag", 1).await;
+    app.assert_database_has("post_tag", json!({ "post_id": related[0].id }))
+        .await;
 
     Ok(())
 }
