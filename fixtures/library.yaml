@@ -1,0 +1,82 @@
+entities:
+  Branch:
+    fields:
+      uuid: uuid primary
+      name: { type: string, rules: 'min:3|max:40' }
+      address: { type: string, nullable: true, rules: 'max:500' }
+      opens_at: time
+      closes_at: time nullable
+    relations:
+      manager: belongsTo User
+      staff: belongsToMany User
+      notes: morphMany Note subject
+
+  Author:
+    fields:
+      fullName: string
+      email: { type: string, unique: true, rules: email }
+      born_on: { type: date, rules: 'before:today' }
+    relations:
+      profile: hasOne Profile
+      favorite_book: belongsTo Book
+
+  Profile:
+    fields:
+      bio: text nullable
+      website: { type: string, nullable: true, rules: url }
+
+  Book:
+    fields:
+      isbn: { type: string, primary: true, rules: 'regex:/^[0-9]{13}$/' }
+      title: string
+      pages: { type: bigint, rules: 'between:1,5000' }
+      weight: float
+      price: { type: decimal, rules: 'min:0|max:100000000' }
+      lent: boolean
+      printed_at: datetime
+      barcode: uuid unique
+      details: json
+    relations:
+      author: belongsTo Author
+      genres: belongsToMany Genre
+      side_genres: { type: belongsToMany, model: Genre, pivotTable: book_side_genre }
+      cover: morphOne Note source
+
+  Genre:
+    fields:
+      code: bigint primary
+      label: string unique
+    relations:
+      parent: belongsTo Genre
+
+  Loan:
+    fields:
+      status: { enum: [on_time, Late fee, 2nd-notice] }
+      branch_uuid: uuid nullable
+      due_on: { type: date, default: '2026-12-31' }
+      returned_at: datetime nullable
+    relations:
+      book: belongsTo Book
+      branch: belongsTo Branch
+      borrower: { type: belongsTo, model: User, foreignKey: reader_id }
+
+  Note:
+    fields:
+      body: text
+    relations:
+      subject: morphTo
+      source: morphTo
+
+  Leave:
+    fields:
+      reason: { type: string, rules: 'in:holiday,training' }
+
+  Type:
+    fields:
+      number: integer primary
+      query: string nullable
+
+  APIKey:
+    fields:
+      secret: { type: string, rules: 'size:32|confirmed' }
+      revoked: boolean default=false

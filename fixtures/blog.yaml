@@ -1,0 +1,55 @@
+entities:
+  Category:
+    fields:
+      name: string unique
+    relations:
+      posts: hasMany Post
+
+  Post:
+    fields:
+      title: string
+      content: text nullable
+      status: enum(draft,published) default=draft
+      views: { type: integer, default: 0, rules: 'min:0' }
+      price: decimal nullable
+      published_on: date nullable
+      meta: json nullable
+      featured: boolean default=false
+    relations:
+      tags: belongsToMany Tag
+      comments: morphMany Comment
+      image: morphOne Image
+
+  Tag:
+    fields:
+      name: string unique
+
+  Video:
+    fields:
+      title: string
+      type: string nullable
+    relations:
+      comments: morphMany Comment
+
+  Comment:
+    fields:
+      body: text
+    relations:
+      commentable: morphTo
+
+  Image:
+    fields:
+      url: string
+    relations:
+      imageable: morphTo
+
+  Country:
+    fields:
+      code: string primary
+      name: string
+
+  City:
+    fields:
+      name: string
+    relations:
+      country: belongsTo Country
