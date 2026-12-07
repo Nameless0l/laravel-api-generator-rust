@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use chrono::{NaiveDateTime, TimeDelta};
 
 use crate::manifest::Manifest;
+use crate::patch::has_code;
 use crate::view::Table;
 use crate::workspace::Workspace;
 use crate::{GeneratorError, Warning};
@@ -12,15 +13,15 @@ const STAMP: &str = "%Y_%m_%d_%H%M%S";
 const SECOND: TimeDelta = TimeDelta::seconds(1);
 
 const FRAMEWORK_TABLES: [(&str, &[&str]); 5] = [
-    ("cache::tables!", &["cache", "cache_locks"]),
-    ("feature::table!", &["features"]),
+    ("cache :: tables !", &["cache", "cache_locks"]),
+    ("feature :: table !", &["features"]),
     (
-        "queue::tables!",
+        "queue :: tables !",
         &["jobs", "failed_jobs", "job_batches", "job_batch_jobs"],
     ),
-    ("session::table!", &["sessions"]),
+    ("session :: table !", &["sessions"]),
     (
-        "workflow::tables!",
+        "workflow :: tables !",
         &[
             "workflow_attributes",
             "workflow_resumes",
@@ -50,10 +51,10 @@ impl Migrations {
     }
 
     pub fn creator_of(&self, table: &str) -> Option<&str> {
-        let call = format!(".create({table:?}");
+        let call = format!(". create ( {table:?}");
         let creates = |content: &str| {
             let mut macros = FRAMEWORK_TABLES.iter().filter(|(_, tables)| tables.contains(&table));
-            content.contains(&call) || macros.any(|(name, _)| content.contains(name))
+            has_code(content, &call) || macros.any(|(name, _)| has_code(content, name))
         };
         let mut files = self.files.iter();
         files
@@ -120,9 +121,24 @@ impl Migrations {
         warnings
     }
 
+    pub fn unused(&self, manifest: &Manifest, paths: &BTreeMap<String, String>) -> Vec<Warning> {
+        let used = |path: &String| paths.values().any(|used| used == path);
+        let recorded = manifest.files.iter().filter(|(_, file)| file.kind == "migration");
+        recorded
+            .filter(|(path, _)| self.files.contains_key(*path) && !used(path))
+            .map(|(path, _)| {
+                let message = format!(
+                    "{path} creates a table that no relation needs any more, delete it if it never ran, \
+                     or drop the table in a new migration"
+                );
+                Warning::new("unused_migration", message)
+            })
+            .collect()
+    }
+
     fn find(&self, table: &str) -> Option<&str> {
         let suffix = format!("_create_{table}_table.rs");
-        let is_framework = |content: &str| FRAMEWORK_TABLES.iter().any(|(name, _)| content.contains(name));
+        let is_framework = |content: &str| FRAMEWORK_TABLES.iter().any(|(name, _)| has_code(content, name));
         let mut files = self.files.iter();
         files
             .find(|(path, content)| path.ends_with(&suffix) && !is_framework(content))
@@ -237,11 +253,18 @@ mod tests {
                 r#"tx.schema().create("sessions", |table| {})"#,
             ),
             ("0001_01_01_000001_create_jobs_table", "laravel::queue::tables!();"),
+            ("0001_01_01_000002_create_cache_table", "// laravel::cache::tables!();"),
+            (
+                "2026_12_01_000000_blog",
+                "tx.schema()\r\n    .create(\r\n        \"posts\",\r\n        |table| {})",
+            ),
         ]);
         let creator = |table: &str| migrations.creator_of(table).map(|path| &path[DIR.len() + 1..]);
         assert_eq!(creator("sessions"), Some("0001_01_01_000000_create_users_table.rs"));
         assert_eq!(creator("failed_jobs"), Some("0001_01_01_000001_create_jobs_table.rs"));
+        assert_eq!(creator("posts"), Some("2026_12_01_000000_blog.rs"));
         assert_eq!(creator("session"), None);
+        assert_eq!(creator("cache"), None);
         assert_eq!(
             places(&migrations, &[table("jobs", &[])], &Manifest::default()),
             ["2026_12_06_000000_create_jobs_table"]
