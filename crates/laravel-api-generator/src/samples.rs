@@ -78,11 +78,14 @@ fn text_sample(field: &Field, changed: bool) -> Option<String> {
         choices.get(index).unwrap_or(&choices[0]).to_string()
     } else if let Some(pattern) = args_of(field, "regex").and_then(pattern) {
         let hir = regex_syntax::parse(&pattern).ok()?;
-        return (1..=255).find_map(|repeat| {
-            let mut text = String::new();
-            write_match(&hir, repeat, changed, &mut text)?;
-            passes(field, &text).then_some(text)
-        });
+        let (low, high) = lengths(field);
+        let enough = low.unwrap_or(0).max(crate::rules::LONGEST_STRING);
+        let longest = high.map_or(enough, |high| high.min(enough));
+        let matching = |repeat| {
+            let (mut text, mut room) = (String::new(), longest);
+            write_match(&hir, repeat, changed, &mut room, &mut text).map(|()| text)
+        };
+        return (1..=255).map_while(matching).find(|text| passes(field, text));
     } else if let Some(format) = first("date_format") {
         let (month, day) = [(1, 31), (2, 28)][index];
         let moment = NaiveDate::from_ymd_opt(2026, month, day)?.and_hms_opt(9, 30, 0)?;
@@ -155,10 +158,14 @@ fn matches(args: &str, text: &str) -> bool {
     regex.is_some_and(|regex| regex.is_match(text))
 }
 
-fn write_match(hir: &Hir, repeat: u32, changed: bool, text: &mut String) -> Option<()> {
+fn write_match(hir: &Hir, repeat: u32, changed: bool, room: &mut usize, text: &mut String) -> Option<()> {
     match hir.kind() {
         HirKind::Empty | HirKind::Look(_) => {}
-        HirKind::Literal(literal) => text.push_str(std::str::from_utf8(&literal.0).ok()?),
+        HirKind::Literal(literal) => {
+            let literal = std::str::from_utf8(&literal.0).ok()?;
+            *room = room.checked_sub(literal.chars().count())?;
+            text.push_str(literal);
+        }
         HirKind::Class(Class::Bytes(_)) => return None,
         HirKind::Class(Class::Unicode(class)) => {
             let ranges = class.ranges();
@@ -168,22 +175,27 @@ fn write_match(hir: &Hir, repeat: u32, changed: bool, text: &mut String) -> Opti
             } else {
                 (['a', 'A', '0', ' '], ranges.first()?.start())
             };
+            *room = room.checked_sub(1)?;
             text.push(usual.into_iter().find(contains).unwrap_or(edge));
         }
         HirKind::Repetition(repetition) => {
             for _ in 0..repeat.max(repetition.min).min(repetition.max.unwrap_or(u32::MAX)) {
-                write_match(&repetition.sub, repeat, changed, text)?;
+                let before = *room;
+                write_match(&repetition.sub, repeat, changed, room, text)?;
+                if *room == before {
+                    break;
+                }
             }
         }
-        HirKind::Capture(capture) => write_match(&capture.sub, repeat, changed, text)?,
+        HirKind::Capture(capture) => write_match(&capture.sub, repeat, changed, room, text)?,
         HirKind::Concat(parts) => {
             for part in parts {
-                write_match(part, repeat, changed, text)?;
+                write_match(part, repeat, changed, room, text)?;
             }
         }
         HirKind::Alternation(choices) => {
             let choice = if changed { choices.last() } else { choices.first() };
-            write_match(choice?, repeat, changed, text)?;
+            write_match(choice?, repeat, changed, room, text)?;
         }
     }
     Some(())
@@ -297,6 +309,33 @@ mod tests {
             [r#""red""#, r#""blue""#]
         );
         assert_eq!(samples("string", "regex:/(?=a)b/"), [r#""Sample""#, r#""Changed""#]);
+    }
+
+    #[test]
+    fn gives_up_at_once_on_a_pattern_that_never_passes() {
+        let started = std::time::Instant::now();
+        for (spec, rules) in [
+            (
+                "string",
+                r"regex:/^(([a-z0-9]+(-[a-z0-9]+)*)\.)+[a-z]{2,}$/|ends_with:.fr",
+            ),
+            ("string", "uppercase|regex:/^(((([a-z]+)+)+)+)$/"),
+            ("text", "uppercase|regex:/^(((([a-z]+)+)+)+)$/"),
+            ("text", "max:9000000|uppercase|regex:/^(((([a-z]+)+)+)+)$/"),
+            ("text", "uppercase|regex:/^((((^*)*)*)*)*(((($?)+)+)+)+a$/"),
+        ] {
+            assert_eq!(sample(&named("code", spec, rules), false), None, "{rules}");
+        }
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_pattern_fills_the_length_its_field_allows() {
+        let length = |spec: &str, rules: &str| samples(spec, rules)[0].len() - 2;
+        assert_eq!(length("string", "regex:/^[a-z]+$/|min:255"), 255);
+        assert_eq!(length("string", "regex:/^([a-z]{9}-)+$/|min:250|max:250"), 250);
+        assert_eq!(length("text", "regex:/^([a-z]{9}-)+$/|min:1000"), 1000);
+        assert_eq!(length("text", "regex:/^([a-z]{9}-)+$/|min:1500"), 1500);
     }
 
     #[test]

@@ -80,7 +80,26 @@ pub(crate) fn applied(field: &Field) -> impl Iterator<Item = (&str, &str)> {
 }
 
 pub(crate) fn list(args: &str) -> Vec<&str> {
-    args.split(',').map(|arg| arg.trim().trim_matches('"')).collect()
+    let mut values = Vec::new();
+    let (mut start, mut quoted) = (0, false);
+    for (index, ch) in args.char_indices() {
+        if ch == '"' && args[start..].trim_start().starts_with('"') {
+            quoted = !quoted;
+        } else if ch == ',' && !quoted {
+            values.push(&args[start..index]);
+            start = index + 1;
+        }
+    }
+    values.push(&args[start..]);
+    values.into_iter().map(unquoted).collect()
+}
+
+fn unquoted(value: &str) -> &str {
+    let value = value.trim();
+    match value.strip_prefix('"') {
+        Some(quoted) => quoted.strip_suffix('"').unwrap_or(quoted),
+        None => value,
+    }
 }
 
 pub(crate) fn lengths(field: &Field) -> Range<usize> {
@@ -97,8 +116,10 @@ pub(crate) fn lengths(field: &Field) -> Range<usize> {
 
 pub(crate) fn needs_bigint(field: &Field) -> bool {
     let (low, high) = integers(field);
-    let mut bounds = low.into_iter().chain(high);
-    field.ty == FieldType::Integer && !field.primary && bounds.any(|bound| i32::try_from(bound).is_err())
+    let step = args_of(field, "multiple_of").and_then(|args| args.parse().ok());
+    let default = field.default.as_ref().and_then(|default| default.parse().ok());
+    let mut numbers = [low, high, step, default].into_iter().flatten();
+    field.ty == FieldType::Integer && !field.primary && numbers.any(|number| i32::try_from(number).is_err())
 }
 
 pub(crate) fn integers(field: &Field) -> Range<i64> {
@@ -249,7 +270,7 @@ fn text_rule(name: &str, args: &str) -> Option<Vec<String>> {
             format!("{name}({})", quoted(&formats?))
         }
         "url" if list.iter().all(|scheme| is_scheme(scheme)) => format!("{name}({})", quoted(&values)),
-        _ if args.is_empty() => return None,
+        _ if args.is_empty() || list.iter().any(|value| value.contains("\"\"")) => return None,
         "in" => format!("one_of({})", quoted(&values)),
         "not_in" => format!("not_one_of({})", quoted(&values)),
         "starts_with" | "ends_with" | "doesnt_start_with" | "doesnt_end_with" => {
@@ -409,6 +430,9 @@ pub(crate) fn pattern(args: &str) -> Option<String> {
 }
 
 fn raw_string(text: &str) -> String {
+    if text.chars().any(char::is_control) {
+        return format!("{text:?}");
+    }
     let mut hashes = String::new();
     while text.contains(&format!("\"{hashes}")) {
         hashes.push('#');
@@ -519,6 +543,18 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_arguments_of_a_rule_as_csv() {
+        assert_eq!(list(r#""a,b",c"#), ["a,b", "c"]);
+        assert_eq!(list(r#"a, "b, c" ,"d""#), ["a", "b, c", "d"]);
+        assert_eq!(list(r#"5",6","#), [r#"5""#, r#"6""#, ""]);
+        assert_eq!(list(r#""a,b"#), ["a,b"]);
+        assert_eq!(store("text", r#"in:"",a"#), r#"required, one_of("", "a")"#);
+        assert_eq!(store("text", r#"in:"a,b",c"#), r#"required, one_of("a,b", "c")"#);
+        assert_eq!(store("enum(a,b)", r#"in:"a","b""#), "required");
+        assert_eq!(rules_of("text", &[r#"in:"say ""hi""",b"#]).warnings.len(), 1);
+    }
+
+    #[test]
     fn translates_text_rules() {
         assert_eq!(store("text", "between:3,50"), "required, min_length(3), max_length(50)");
         assert_eq!(store("string", "size:4"), "required, min_length(4), max_length(4)");
@@ -585,6 +621,8 @@ mod tests {
             r##"required, not_regex(r#""admin""#)"##
         );
         assert_eq!(store("text", "regex:{^a{2}$}"), r#"required, regex(r"^a{2}$")"#);
+        assert_eq!(store("text", "regex:/a\rb/"), r#"required, regex("a\rb")"#);
+        assert_eq!(store("text", "regex:/a\n\"\\d\"/"), r#"required, regex("a\n\"\\d\"")"#);
     }
 
     #[test]

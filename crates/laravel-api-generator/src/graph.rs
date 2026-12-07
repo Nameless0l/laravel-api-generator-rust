@@ -483,7 +483,9 @@ fn sort(mut remaining: Vec<Entity>, morphs: &BTreeMap<String, Morph>) -> Vec<Ent
 }
 
 fn check_names(graph: &Graph) -> Result<(), GeneratorError> {
-    let mut tables = BTreeMap::from([("users".to_string(), USER.to_string())]);
+    let mut tables: BTreeMap<String, String> = [("users", USER), ("migrations", "Laravel Rust")]
+        .map(|(table, owner)| (table.to_string(), owner.to_string()))
+        .into();
     let mut types: BTreeMap<String, String> = RESERVED_TYPES
         .iter()
         .map(|ty| (ty.to_string(), "Laravel Rust".to_string()))
@@ -691,6 +693,22 @@ entities:
         );
         let types: Vec<&FieldType> = graph.entities[0].fields.iter().map(|field| &field.ty).collect();
         assert_eq!(types, [&FieldType::Integer, &FieldType::Bigint, &FieldType::Bigint]);
+    }
+
+    #[test]
+    fn widens_an_integer_for_its_default_and_its_step() {
+        for (settings, expected) in [
+            ("default: 2147483647", FieldType::Integer),
+            ("default: 3000000000", FieldType::Bigint),
+            ("default: -3000000000", FieldType::Bigint),
+            ("rules: 'multiple_of:12'", FieldType::Integer),
+            ("rules: 'multiple_of:9999999999'", FieldType::Bigint),
+        ] {
+            let graph = graph(&format!(
+                "entities: {{ Item: {{ fields: {{ size: {{ type: integer, {settings} }} }} }} }}"
+            ));
+            assert_eq!(graph.entities[0].fields[0].ty, expected, "{settings}");
+        }
     }
 
     #[test]
@@ -1008,6 +1026,16 @@ entities:
         assert_eq!(
             message("entities: { Person: { fields: { a: string } }, People: { fields: { a: string } } }"),
             "'Person' and 'People' both define 'people', rename one of them"
+        );
+        assert_eq!(
+            message(
+                "
+entities:
+  Post: { fields: { title: string }, relations: { tags: { type: belongsToMany, model: Tag, pivotTable: migrations } } }
+  Tag: { fields: { name: string } }
+"
+            ),
+            "'Laravel Rust' and 'Post and Tag' both define 'migrations', rename one of them"
         );
         assert_eq!(
             message("entities: { Post: { fields: { status: 'enum(a,b)' } }, PostStatus: { fields: { a: string } } }"),

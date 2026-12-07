@@ -1,4 +1,7 @@
+use chrono::{FixedOffset, NaiveDate, NaiveTime};
+
 use crate::naming::{is_identifier, variant_name};
+use crate::rules::lengths;
 use crate::{Field, FieldType, GeneratorError};
 
 pub fn parse_fields(input: &str) -> Result<Vec<Field>, GeneratorError> {
@@ -20,11 +23,25 @@ pub fn parse_fields(input: &str) -> Result<Vec<Field>, GeneratorError> {
         }
         fields.push(parse_tokens(name, inline_tokens(spec))?);
     }
+    check_key(&fields)?;
     Ok(fields)
 }
 
 pub fn parse_shorthand(name: &str, spec: &str) -> Result<Field, GeneratorError> {
     parse_tokens(name, split_outside_parens(spec, char::is_whitespace))
+}
+
+pub(crate) fn check_key(fields: &[Field]) -> Result<(), GeneratorError> {
+    let keys: Vec<&str> = fields
+        .iter()
+        .filter(|field| field.primary)
+        .map(|field| field.name.as_str())
+        .collect();
+    let [first, second, ..] = keys[..] else {
+        return Ok(());
+    };
+    let reason = format!("'{first}' and '{second}' are both primary, keep one and make the other unique");
+    Err(invalid(second, &reason))
 }
 
 pub fn check_field(field: &Field) -> Result<(), GeneratorError> {
@@ -60,18 +77,71 @@ pub fn check_field(field: &Field) -> Result<(), GeneratorError> {
     }
     if let Some(default) = &field.default {
         let valid = match &field.ty {
-            FieldType::Integer => default.parse::<i32>().is_ok(),
-            FieldType::Bigint => default.parse::<i64>().is_ok(),
+            FieldType::String | FieldType::Text => {
+                let longest = lengths(field).1;
+                longest.is_none_or(|longest| default.chars().count() <= longest)
+            }
+            FieldType::Integer if field.primary => default.parse::<i32>().is_ok(),
+            FieldType::Integer | FieldType::Bigint => default.parse::<i64>().is_ok(),
             FieldType::Float | FieldType::Decimal => default.parse::<f64>().is_ok_and(f64::is_finite),
             FieldType::Boolean => matches!(default.as_str(), "true" | "false" | "1" | "0"),
+            FieldType::Json => serde_json::from_str::<serde_json::Value>(default).is_ok(),
+            FieldType::Date => is_date(default),
+            FieldType::Datetime => is_datetime(default),
+            FieldType::Time => is_time(default),
+            FieldType::Uuid => is_uuid(default),
             FieldType::Enum(values) => values.contains(default),
-            _ => true,
         };
-        if !valid {
-            return fail(&format!("'{default}' is not a valid default"));
+        let example = match &field.ty {
+            FieldType::Date => Some("2026-12-31"),
+            FieldType::Datetime => Some("2026-12-31 09:00"),
+            FieldType::Time => Some("09:00"),
+            _ => None,
+        };
+        match example.filter(|_| default.starts_with(char::is_alphabetic)) {
+            _ if valid => {}
+            Some(example) => {
+                return fail(&format!(
+                    "the default '{default}' must be a fixed value, such as '{example}'"
+                ));
+            }
+            None => return fail(&format!("'{default}' is not a valid default")),
         }
     }
     Ok(())
+}
+
+fn is_date(text: &str) -> bool {
+    NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok_and(|date| date.to_string() == text)
+}
+
+fn is_time(text: &str) -> bool {
+    let full = if text.len() == 5 {
+        format!("{text}:00")
+    } else {
+        text.to_string()
+    };
+    NaiveTime::parse_from_str(&full, "%H:%M:%S").is_ok_and(|time| time.to_string() == full)
+}
+
+fn is_datetime(text: &str) -> bool {
+    let Some((date, time)) = text.split_once(['T', ' ']) else {
+        return false;
+    };
+    let (time, zone) = time.split_at(time.find(['Z', '+', '-']).unwrap_or(time.len()));
+    is_date(date) && is_time(time) && (matches!(zone, "" | "Z") || is_offset(zone))
+}
+
+fn is_offset(text: &str) -> bool {
+    let digits = |text: &str| text.replace(':', "");
+    let offset = text.parse::<FixedOffset>();
+    offset.is_ok_and(|offset| digits(&offset.to_string()) == digits(text))
+}
+
+fn is_uuid(text: &str) -> bool {
+    let groups: Vec<&str> = text.split('-').collect();
+    groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
+        && groups.concat().chars().all(|c| c.is_ascii_hexdigit())
 }
 
 fn parse_tokens(name: &str, tokens: Vec<String>) -> Result<Field, GeneratorError> {
@@ -85,7 +155,9 @@ fn parse_tokens(name: &str, tokens: Vec<String>) -> Result<Field, GeneratorError
             "required" => field.nullable = false,
             "unique" => field.unique = true,
             "primary" | "pk" => field.primary = true,
-            lower if lower.starts_with("default=") => field.default = Some(token["default=".len()..].to_string()),
+            lower if lower.starts_with("default=") => {
+                field.default = Some(token["default=".len()..].trim().to_string());
+            }
             lower if lower.starts_with("enum(") => field.ty = parse_type(name, &token)?,
             _ => return Err(invalid(name, &format!("unknown modifier '{token}'"))),
         }
@@ -129,16 +201,31 @@ fn parse_type(field: &str, raw: &str) -> Result<FieldType, GeneratorError> {
 }
 
 fn inline_tokens(spec: &str) -> Vec<String> {
-    split_outside_parens(spec, char::is_whitespace)
+    let mut tokens: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    for word in split_outside_parens(spec, |c| c == ':' || c.is_whitespace()) {
+        let end = start + word.len();
+        match tokens.last_mut() {
+            Some((first, last)) if is_default(&spec[*first..*last]) && !is_modifier(&word) => *last = end,
+            _ => tokens.push((start, end)),
+        }
+        start = end + spec[end..].chars().next().map_or(0, char::len_utf8);
+    }
+    tokens
         .into_iter()
-        .flat_map(|token| {
-            if token.starts_with("default=") {
-                vec![token]
-            } else {
-                split_outside_parens(&token, |c| c == ':')
-            }
-        })
+        .map(|(start, end)| spec[start..end].to_string())
         .collect()
+}
+
+fn is_modifier(word: &str) -> bool {
+    let word = word.to_ascii_lowercase();
+    matches!(word.as_str(), "nullable" | "required" | "unique" | "primary" | "pk")
+        || word.starts_with("enum(")
+        || is_default(&word)
+}
+
+fn is_default(token: &str) -> bool {
+    token.to_ascii_lowercase().starts_with("default=")
 }
 
 fn split_outside_parens(input: &str, is_separator: impl Fn(char) -> bool) -> Vec<String> {
@@ -200,6 +287,30 @@ mod tests {
         assert!(fields[0].primary);
         assert!(fields[1].unique && fields[1].nullable);
         assert_eq!(fields[2].default.as_deref(), Some("09:00"));
+    }
+
+    #[test]
+    fn an_inline_default_ends_at_the_next_modifier() {
+        let default = |spec: &str| {
+            let field = parse_fields(&format!("x:{spec}")).unwrap().remove(0);
+            (field.default.unwrap_or_default(), field.nullable)
+        };
+        assert_eq!(default("time:default=09:00"), ("09:00".into(), false));
+        assert_eq!(default("time:default=09:00:30:nullable"), ("09:00:30".into(), true));
+        assert_eq!(
+            default("datetime:nullable:default=2026-12-31 09:00"),
+            ("2026-12-31 09:00".into(), true)
+        );
+        assert_eq!(
+            default("string default=Hello:  you  Nullable"),
+            ("Hello:  you".into(), true)
+        );
+        assert_eq!(default("string:default=Total:"), ("Total:".into(), false));
+        assert_eq!(default("enum(a:b,c):default=a:b:NULLABLE"), ("a:b".into(), true));
+        let fields = parse_fields("opens:time:default=09:00,closes:time:default=18:00:unique").unwrap();
+        assert_eq!(fields[0].default.as_deref(), Some("09:00"));
+        assert_eq!(fields[1].default.as_deref(), Some("18:00"));
+        assert!(fields[1].unique);
     }
 
     #[test]
@@ -274,8 +385,120 @@ mod tests {
             "field 'status': the enum values 'draft' and 'Draft' give the same Rust variant 'Draft'"
         );
         assert_eq!(
+            message("unit:enum(½)"),
+            "field 'unit': the enum value '½' needs a letter or a digit"
+        );
+        assert_eq!(
+            message("unit:enum(m,m²)"),
+            "field 'unit': the enum values 'm' and 'm²' give the same Rust variant 'M'"
+        );
+        assert_eq!(
             message("day:date:primary"),
             "field 'day': a primary key must be a string, an integer, a bigint or a uuid"
         );
+        assert_eq!(
+            message("order_no:string:primary,qty:integer,product_no:string:primary"),
+            "field 'product_no': 'order_no' and 'product_no' are both primary, keep one and make the other unique"
+        );
+    }
+
+    #[test]
+    fn a_default_fits_its_column() {
+        let check = |ty: &FieldType, default: &str, rules: &[&str]| {
+            check_field(&Field {
+                default: Some(default.to_string()),
+                rules: rules.iter().map(|rule| rule.to_string()).collect(),
+                ..Field::new("x", ty.clone())
+            })
+        };
+        let uuid = "0190d1e4-8f3a-7c2b-9d4e-5f6a7b8c9d0E";
+        let [longest, too_long] = [255, 256].map(|length| "é".repeat(length));
+        for (ty, valid, refused) in [
+            (
+                FieldType::Date,
+                vec!["2026-12-31", "2028-02-29"],
+                vec!["2026-02-29", "2026-1-5", "2026-12-31 09:00", "+2026-12-31", ""],
+            ),
+            (
+                FieldType::Time,
+                vec!["09:00", "23:59:59"],
+                vec!["9:00", "24:00", "09:60", "09:00:5", "09", "09:00Z"],
+            ),
+            (
+                FieldType::Datetime,
+                vec![
+                    "2026-12-31 09:00",
+                    "2026-12-31T09:00:30",
+                    "2026-12-31 09:00:30Z",
+                    "2026-12-31T09:00+02:00",
+                    "2026-12-31T09:00:30-0530",
+                ],
+                vec![
+                    "2026-12-31",
+                    "2026-12-31  09:00",
+                    "2026-13-31 09:00",
+                    "2026-12-31 25:00",
+                    "2026-12-31T09:00+2",
+                    "2026-12-31T09:00+02:00:00",
+                    "2026-12-31T09:00Zulu",
+                ],
+            ),
+            (
+                FieldType::Uuid,
+                vec![uuid],
+                vec![
+                    "abc",
+                    &uuid[1..],
+                    "0190d1e48f3a7c2b9d4e5f6a7b8c9d0e",
+                    "0190d1e4-8f3a-7c2b-9d4e-5f6a7b8c9d0z",
+                ],
+            ),
+            (
+                FieldType::Json,
+                vec!["{}", "[1, 2]", "\"text\""],
+                vec!["{bad", "text", ""],
+            ),
+            (FieldType::String, vec!["", &longest], vec![&too_long]),
+            (
+                FieldType::Integer,
+                vec!["-5", "3000000000"],
+                vec!["1.5", "99999999999999999999"],
+            ),
+        ] {
+            for default in valid {
+                assert!(check(&ty, default, &[]).is_ok(), "{ty:?} {default}");
+            }
+            for default in refused {
+                assert_eq!(
+                    check(&ty, default, &[]).unwrap_err().to_string(),
+                    format!("field 'x': '{default}' is not a valid default"),
+                    "{ty:?}"
+                );
+            }
+        }
+        assert!(check(&FieldType::String, &too_long, &["max:500"]).is_ok());
+        assert!(check(&FieldType::Text, &too_long, &[]).is_ok());
+        for ty in [FieldType::String, FieldType::Text] {
+            assert!(check(&ty, "much too long", &["max:3"]).is_err(), "{ty:?}");
+        }
+        assert_eq!(
+            message("number:integer:primary:default=3000000000"),
+            "field 'number': '3000000000' is not a valid default"
+        );
+    }
+
+    #[test]
+    fn a_default_is_a_fixed_value() {
+        for (field, default, example) in [
+            ("at:datetime", "now", "2026-12-31 09:00"),
+            ("day:date", "CURRENT_DATE", "2026-12-31"),
+            ("opens:time", "noon", "09:00"),
+        ] {
+            let name = field.split(':').next().unwrap();
+            assert_eq!(
+                message(&format!("{field}:default={default}")),
+                format!("field '{name}': the default '{default}' must be a fixed value, such as '{example}'")
+            );
+        }
     }
 }

@@ -225,8 +225,9 @@ pub fn enum_name(model: &str, field: &str) -> String {
 }
 
 pub fn variant_name(value: &str) -> String {
-    let name = value.to_upper_camel_case();
-    if name.starts_with(|c: char| c.is_numeric()) || name == "Self" {
+    let words = value.replace(|c: char| !(c.is_alphabetic() || c.is_ascii_digit()), " ");
+    let name = words.to_upper_camel_case();
+    if name.starts_with(|c: char| c.is_ascii_digit()) || name == "Self" {
         format!("V{name}")
     } else {
         name
@@ -330,6 +331,10 @@ mod tests {
         assert_eq!(variant_name("in_progress"), "InProgress");
         assert_eq!(variant_name("2fa"), "V2fa");
         assert_eq!(variant_name("self"), "VSelf");
+        assert_eq!(variant_name("m²"), "M");
+        assert_eq!(variant_name("kWh/m³ brut"), "KWhMBrut");
+        assert_eq!(variant_name("à payer"), "ÀPayer");
+        assert_eq!(variant_name("②"), "");
         assert_eq!(snake("InProgress"), "in_progress");
         assert_ne!(snake(&variant_name("écrit")), "écrit");
         assert_eq!(morph_enum_name("commentable"), "Commentable");

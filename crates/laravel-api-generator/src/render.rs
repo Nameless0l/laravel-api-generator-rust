@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::num::NonZero;
+use std::panic::resume_unwind;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -19,6 +20,8 @@ const TEMPLATES: [(&str, &str); 5] = [
     ("seeder", include_str!("../templates/seeder.rs.jinja")),
     ("tests", include_str!("../templates/tests.rs.jinja")),
 ];
+
+const RUSTFMT: &str = "rustfmt";
 
 #[derive(Debug)]
 pub struct Rendered {
@@ -75,37 +78,70 @@ pub fn render(graph: &Graph, app: &Path) -> Result<Output, GeneratorError> {
         }
     }
 
-    let workers = thread::available_parallelism().map_or(1, NonZero::get);
-    let share = files.len().div_ceil(workers).max(1);
-    thread::scope(|scope| {
-        for files in files.chunks_mut(share) {
-            scope.spawn(move || {
-                for file in files {
-                    file.content = format_rust(&file.content, app);
-                }
-            });
-        }
-    });
+    warnings.extend(format_files(&mut files, app, RUSTFMT));
     Ok(Output { files, warnings })
 }
 
 pub fn format_rust(source: &str, app: &Path) -> String {
-    rustfmt(source, app).unwrap_or_else(|| source.to_string())
+    rustfmt(source, app, RUSTFMT).unwrap_or_else(|_| source.to_string())
 }
 
-fn rustfmt(source: &str, app: &Path) -> Option<String> {
-    let mut child = Command::new("rustfmt")
+fn format_files(files: &mut [Rendered], app: &Path, program: &str) -> Vec<Warning> {
+    let workers = thread::available_parallelism().map_or(1, NonZero::get);
+    let share = files.len().div_ceil(workers).max(1);
+    thread::scope(|scope| {
+        let format = |files: &mut [Rendered]| -> Vec<Warning> {
+            let refused = files.iter_mut().filter_map(|file| format_file(file, app, program));
+            refused.collect()
+        };
+        let workers: Vec<_> = files
+            .chunks_mut(share)
+            .map(|files| scope.spawn(move || format(files)))
+            .collect();
+        let warnings = workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap_or_else(|panic| resume_unwind(panic)));
+        warnings.flatten().collect()
+    })
+}
+
+fn format_file(file: &mut Rendered, app: &Path, program: &str) -> Option<Warning> {
+    match rustfmt(&file.content, app, program) {
+        Ok(formatted) => {
+            file.content = formatted;
+            None
+        }
+        // without <stdin>, rustfmt could not run at all
+        Err(errors) if errors.contains("<stdin>") => {
+            let error = errors.lines().find(|line| line.starts_with("error"))?;
+            let path = match &file.table {
+                Some(table) => format!("create_{}_table.rs", table.name),
+                None => file.path.clone(),
+            };
+            let message = format!("{path}: the generator wrote code that rustfmt refuses, please report it: {error}");
+            Some(Warning::about(&file.owners[0], "invalid_code", message))
+        }
+        Err(_) => None,
+    }
+}
+
+fn rustfmt(source: &str, app: &Path, program: &str) -> Result<String, String> {
+    let mut child = Command::new(program)
         .args(["--edition", "2024"])
         .current_dir(app)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
-        .ok()?;
-    child.stdin.take()?.write_all(source.as_bytes()).ok()?;
-    let output = child.wait_with_output().ok()?;
-    let formatted = String::from_utf8(output.stdout).ok()?;
-    (output.status.success() && !formatted.is_empty()).then(|| formatted.replace("\r\n", "\n"))
+        .map_err(|error| error.to_string())?;
+    let sent = child.stdin.take().map(|mut stdin| stdin.write_all(source.as_bytes()));
+    let output = child.wait_with_output().map_err(|error| error.to_string())?;
+    let formatted = String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n");
+    if output.status.success() && matches!(sent, Some(Ok(()))) && !formatted.is_empty() {
+        Ok(formatted)
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).into_owned())
+    }
 }
 
 fn environment() -> Result<Environment<'static>, minijinja::Error> {
@@ -155,7 +191,7 @@ mod tests {
     fn check(file: &Rendered, models: &BTreeSet<String>) {
         let name = format!("{} {}", file.kind, file.path);
         assert!(
-            rustfmt(&file.content, Path::new(".")).is_some(),
+            rustfmt(&file.content, Path::new("."), RUSTFMT).is_ok(),
             "{name}
 {}",
             file.content
@@ -262,6 +298,39 @@ entities:
         assert!(accounts.contains(r#""secret": payload["secret"],"#), "{accounts}");
         assert!(!accounts.contains(r#"payload["step"]"#), "{accounts}");
         assert!(accounts.contains("let changes = json!({});"), "{accounts}");
+    }
+
+    #[test]
+    fn reports_the_code_that_rustfmt_refuses() {
+        let formatted = |content: &str, program: &str| {
+            let mut files = [Rendered {
+                kind: "model",
+                path: "src/models/plot.rs".to_string(),
+                owners: vec!["Plot".to_string()],
+                table: None,
+                content: content.to_string(),
+            }];
+            let warnings = format_files(&mut files, Path::new("."), program);
+            let [file] = files;
+            (file.content, warnings)
+        };
+        let refused = "enum Unit { M² }";
+        let message = "src/models/plot.rs: the generator wrote code that rustfmt refuses, please report it: error: unknown start of token: \\u{b2}";
+        assert_eq!(
+            formatted(refused, "rustfmt"),
+            (
+                refused.to_string(),
+                vec![Warning::about("Plot", "invalid_code", message)]
+            )
+        );
+        assert_eq!(
+            formatted("enum  Unit{}", "rustfmt"),
+            ("enum Unit {}\n".to_string(), vec![])
+        );
+        assert_eq!(
+            formatted("enum  Unit{}", "no-such-rustfmt"),
+            ("enum  Unit{}".to_string(), vec![])
+        );
     }
 
     #[test]
