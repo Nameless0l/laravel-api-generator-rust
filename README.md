@@ -9,7 +9,7 @@ This is a beta for `laravel-rust` 0.2. The generated code is checked in CI on SQ
 ## Install
 
 ```bash
-cargo install cargo-fullapi --version 0.1.0-beta.1
+cargo install --locked --git https://github.com/Nameless0l/laravel-api-generator-rust cargo-fullapi
 ```
 
 ## Generate
