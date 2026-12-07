@@ -35,6 +35,7 @@ const MODEL_FUNCTIONS: &[&str] = &[
     "first_or_create",
     "first_where",
     "fresh",
+    "has",
     "increment",
     "insert",
     "is",
@@ -49,13 +50,17 @@ const MODEL_FUNCTIONS: &[&str] = &[
     "load_sum",
     "query",
     "quietly",
+    "recycle",
     "refresh",
     "replicate",
     "update",
     "update_or_create",
+    "update_values",
     "upsert",
     "without_relations",
 ];
+
+const RESERVED_TABLES: &[&str] = &["handlers", "migrations", "seeders"];
 
 const LOCALS: &[&str] = &["app", "auth", "changes", "ids", "input", "payload", "related"];
 
@@ -148,10 +153,11 @@ pub fn model_name(raw: &str) -> Result<String, GeneratorError> {
     if !name.starts_with(|c: char| c.is_ascii_uppercase()) || !name.chars().all(|c| c.is_ascii_alphanumeric()) {
         return invalid("use letters and digits only, starting with a letter");
     }
-    if RESERVED_TYPES.contains(&name.as_str()) {
+    let table = plural(&snake(&name));
+    if RESERVED_TYPES.contains(&name.as_str()) || RESERVED_TABLES.contains(&table.as_str()) {
         return invalid("the generated code already uses this name, choose another one");
     }
-    if KEYWORDS.contains(&plural(&snake(&name)).as_str()) {
+    if KEYWORDS.contains(&table.as_str()) {
         return invalid("its plural is a Rust keyword, choose another name");
     }
     Ok(name)
@@ -308,6 +314,12 @@ mod tests {
             model_name("a").unwrap_err().to_string(),
             "entity 'A': its plural is a Rust keyword, choose another name"
         );
+        for name in ["Handler", "Handlers", "Migration", "Seeder"] {
+            assert_eq!(
+                model_name(name).unwrap_err().to_string(),
+                format!("entity '{name}': the generated code already uses this name, choose another one")
+            );
+        }
     }
 
     #[test]
@@ -315,6 +327,9 @@ mod tests {
         assert_eq!(rust_ident("title"), "title");
         assert_eq!(rust_ident("type"), "type_");
         assert_eq!(rust_ident("query"), "query_");
+        assert_eq!(rust_ident("has"), "has_");
+        assert_eq!(rust_ident("recycle"), "recycle_");
+        assert_eq!(rust_ident("updateValues"), "update_values_");
         assert_eq!(rust_ident("firstName"), "first_name");
         assert_eq!(morph_ident("mainParent").as_deref(), Some("main_parent"));
         assert_eq!(morph_ident("type").as_deref(), Some("r#type"));

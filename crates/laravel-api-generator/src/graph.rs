@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::naming::{self, RESERVED_TYPES, names, plural, rust_ident};
-use crate::rules::needs_bigint;
+use crate::rules::{LONGEST_UNIQUE, needs_bigint};
 use crate::{Entity, FieldType, GeneratorError, Relation, RelationKind, Warning};
 
 pub const USER: &str = "User";
@@ -129,6 +129,10 @@ pub fn resolve(entities: Vec<Entity>) -> Result<Graph, GeneratorError> {
         if needs_bigint(field) {
             field.ty = FieldType::Bigint;
         }
+        if field.unique && field.ty == FieldType::Text {
+            field.ty = FieldType::String;
+            field.rules.push(format!("max:{LONGEST_UNIQUE}"));
+        }
     }
     let keys: Keys = entities
         .iter()
@@ -141,6 +145,7 @@ pub fn resolve(entities: Vec<Entity>) -> Result<Graph, GeneratorError> {
     add_inverses(&mut entities);
     name_foreign_keys(&mut entities, &keys);
     pair_foreign_keys(&mut entities, &keys)?;
+    warnings.extend(skipped_inverses(&entities));
     let optional = absorb_foreign_key_fields(&mut entities, &mut warnings)?;
     let morphs = resolve_morphs(&mut entities, &keys)?;
 
@@ -291,9 +296,38 @@ fn add_inverses(entities: &mut [Entity]) {
     }
 }
 
+fn skipped_inverses(entities: &[Entity]) -> Vec<Warning> {
+    let all = all_relations(entities);
+    let mut warnings = Vec::new();
+    for (owner, relation) in &all {
+        let target = relation.target();
+        let (kind, setting, value) = match relation.kind {
+            RelationKind::BelongsTo => ("hasMany", "foreignKey", &relation.foreign_key),
+            RelationKind::BelongsToMany => ("belongsToMany", "pivotTable", &relation.pivot_table),
+            _ => continue,
+        };
+        let paired = all
+            .iter()
+            .any(|(entity, other)| entity == target && other.target() == owner && is_inverse(relation, other));
+        if paired || target == USER {
+            continue;
+        }
+        let name = format!("{}_{}", naming::singular(&relation.name), plural(&naming::snake(owner)));
+        let message = format!(
+            "{}: {target} has no relation back, add one to it such as '{name}: {{ type: {kind}, model: {owner}, {setting}: {} }}'",
+            label(owner, relation),
+            value.as_deref().unwrap_or_default()
+        );
+        warnings.push(Warning::about(owner, "skipped_inverse", message));
+    }
+    warnings
+}
+
 fn is_inverse(relation: &Relation, other: &Relation) -> bool {
     match (relation.kind, other.kind) {
-        (RelationKind::BelongsTo, RelationKind::HasOne | RelationKind::HasMany) => true,
+        (RelationKind::BelongsTo, RelationKind::HasOne | RelationKind::HasMany) => {
+            other.foreign_key.is_none() || relation.foreign_key == other.foreign_key
+        }
         (RelationKind::HasOne | RelationKind::HasMany, RelationKind::BelongsTo) => {
             relation.foreign_key.is_none() || relation.foreign_key == other.foreign_key
         }
@@ -696,19 +730,50 @@ entities:
     }
 
     #[test]
-    fn widens_an_integer_for_its_default_and_its_step() {
+    fn widens_an_integer_for_every_number_written_with_it() {
         for (settings, expected) in [
             ("default: 2147483647", FieldType::Integer),
             ("default: 3000000000", FieldType::Bigint),
             ("default: -3000000000", FieldType::Bigint),
             ("rules: 'multiple_of:12'", FieldType::Integer),
             ("rules: 'multiple_of:9999999999'", FieldType::Bigint),
+            ("rules: 'lt:5000000000'", FieldType::Bigint),
+            ("rules: 'lt:5000000000|max:9'", FieldType::Integer),
+            ("rules: 'gte:other'", FieldType::Integer),
         ] {
             let graph = graph(&format!(
                 "entities: {{ Item: {{ fields: {{ size: {{ type: integer, {settings} }} }} }} }}"
             ));
             assert_eq!(graph.entities[0].fields[0].ty, expected, "{settings}");
         }
+    }
+
+    #[test]
+    fn a_unique_text_is_a_string_mysql_can_index() {
+        let graph = graph(
+            "
+entities:
+  Page:
+    fields:
+      path: text unique
+      short: { type: text, unique: true, rules: 'max:300' }
+      long: { type: text, unique: true, rules: 'max:5000' }
+      body: text
+",
+        );
+        let columns: Vec<String> = graph.entities[0].fields.iter().map(crate::mapping::column).collect();
+        assert_eq!(
+            columns,
+            [
+                r#"table.string("path").length(768).unique()"#,
+                r#"table.string("short").length(300).unique()"#,
+                r#"table.string("long").length(768).unique()"#,
+                r#"table.text("body")"#,
+            ]
+        );
+        let rules = crate::rules::rules("Page", &graph.entities[0].fields[0]);
+        assert_eq!(rules.store, ["required", "max_length(768)", "unique(Page::path)"]);
+        assert_eq!(rules.warnings, []);
     }
 
     #[test]
@@ -833,6 +898,84 @@ entities:
         assert_eq!(ids_field(relation(&graph, "Post", "tags")), "tag_ids");
         assert_eq!(ids_field(relation(&graph, "Post", "topics")), "topic_ids");
         assert_eq!(ids_field(relation(&graph, "Tag", "articles")), "article_ids");
+    }
+
+    #[test]
+    fn reports_the_relations_without_another_side() {
+        let messages = |yaml: &str| -> Vec<String> {
+            let warnings = graph(yaml).warnings.into_iter();
+            warnings
+                .map(|warning| {
+                    format!(
+                        "{} {} {}",
+                        warning.entity.unwrap_or_default(),
+                        warning.code,
+                        warning.message
+                    )
+                })
+                .collect()
+        };
+        let flights = |airport: &str| {
+            format!(
+                "
+entities:
+  Airport: {{ fields: {{ name: string }}, relations: {{ {airport} }} }}
+  Flight: {{ fields: {{ code: string }}, relations: {{ origin: belongsTo Airport, destination: belongsTo Airport }} }}
+"
+            )
+        };
+        let arrivals = "destination_flights: { type: hasMany, model: Flight, foreignKey: destination_id }";
+        let departures = "departures: { type: hasOne, model: Flight, foreignKey: origin_id }";
+        let skipped = [format!(
+            "Flight skipped_inverse Flight.destination: Airport has no relation back, add one to it such as '{arrivals}'"
+        )];
+        assert_eq!(messages(&flights("")), skipped);
+        assert_eq!(messages(&flights("departures: hasMany Flight")), skipped);
+        assert_eq!(messages(&flights(&format!("{arrivals}, {departures}"))), [""; 0]);
+        assert_eq!(messages(&flights(arrivals)), [""; 0]);
+        assert_eq!(
+            relation(&graph(&flights(arrivals)), "Airport", "flights")
+                .foreign_key
+                .as_deref(),
+            Some("origin_id")
+        );
+
+        let posts = |post: &str, category: &str| {
+            format!(
+                "
+entities:
+  Category: {{ fields: {{ name: string }}, relations: {{ {category} }} }}
+  Post: {{ fields: {{ title: string }}, relations: {{ {post} }} }}
+"
+            )
+        };
+        let (one, many) = ("category: belongsTo Category", "categories: belongsToMany Category");
+        for (relations, owner, advice) in [
+            (
+                format!("{many}, {one}"),
+                "Post.category",
+                "category_posts: { type: hasMany, model: Post, foreignKey: category_id }",
+            ),
+            (
+                format!("{one}, {many}"),
+                "Post.categories",
+                "category_posts: { type: belongsToMany, model: Post, pivotTable: category_post }",
+            ),
+        ] {
+            assert_eq!(
+                messages(&posts(&relations, "")),
+                [format!(
+                    "Post skipped_inverse {owner}: Category has no relation back, add one to it such as '{advice}'"
+                )]
+            );
+            assert_eq!(messages(&posts(&relations, advice)), [""; 0]);
+        }
+        assert_eq!(
+            messages(
+                "entities: { Task: { fields: { name: string }, relations: { author: belongsTo User, judge: belongsTo User } } }"
+            ),
+            [""; 0]
+        );
     }
 
     #[test]

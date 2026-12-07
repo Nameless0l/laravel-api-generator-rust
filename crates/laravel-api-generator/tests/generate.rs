@@ -121,7 +121,7 @@ fn two_schemas_give_the_reference_application() {
     let blog = app.run(&blog());
     assert_eq!(blog.warnings, []);
     let library = app.run(&fixture("library.yaml"));
-    assert_eq!(codes(&library.warnings), ["circular_relation"]);
+    assert_eq!(codes(&library.warnings), ["skipped_inverse", "circular_relation"]);
 
     let written: BTreeSet<&str> = writes(&blog).into_iter().chain(writes(&library)).collect();
     let expected: BTreeSet<String> = files(&Path::new(FIXTURES).join("expected")).into_iter().collect();

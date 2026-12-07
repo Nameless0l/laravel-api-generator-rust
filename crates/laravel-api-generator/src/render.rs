@@ -101,7 +101,9 @@ fn format_files(files: &mut [Rendered], app: &Path, program: &str) -> Vec<Warnin
         let warnings = workers
             .into_iter()
             .map(|worker| worker.join().unwrap_or_else(|panic| resume_unwind(panic)));
-        warnings.flatten().collect()
+        let mut warnings: Vec<Warning> = warnings.flatten().collect();
+        warnings.dedup();
+        warnings
     })
 }
 
@@ -121,7 +123,12 @@ fn format_file(file: &mut Rendered, app: &Path, program: &str) -> Option<Warning
             let message = format!("{path}: the generator wrote code that rustfmt refuses, please report it: {error}");
             Some(Warning::about(&file.owners[0], "invalid_code", message))
         }
-        Err(_) => None,
+        Err(errors) => {
+            let error = errors.lines().next().unwrap_or_default();
+            let message =
+                format!("rustfmt could not run, so the files are not formatted, fix it and run 'cargo fmt': {error}");
+            Some(Warning::new("unformatted_code", message))
+        }
     }
 }
 
@@ -301,6 +308,25 @@ entities:
     }
 
     #[test]
+    fn warns_about_what_it_does_not_generate() {
+        let (_, output) = resolved(
+            r"
+entities:
+  Ticket:
+    softDeletes: true
+    fields: { id: { type: bigint, primary: true, rules: 'min:10' }, code: { type: string, rules: 'regex:/\bx\B/' } }
+",
+        );
+        let codes: Vec<&str> = output.warnings.iter().map(|warning| warning.code.as_str()).collect();
+        assert_eq!(codes, ["unsupported_option", "unsupported_rule", "incomplete_tests"]);
+        let tests = &output.files.last().unwrap().content;
+        assert!(
+            !tests.contains("payload") && tests.contains("missing_fields_are_rejected"),
+            "{tests}"
+        );
+    }
+
+    #[test]
     fn reports_the_code_that_rustfmt_refuses() {
         let formatted = |content: &str, program: &str| {
             let mut files = [Rendered {
@@ -327,28 +353,20 @@ entities:
             formatted("enum  Unit{}", "rustfmt"),
             ("enum Unit {}\n".to_string(), vec![])
         );
-        assert_eq!(
-            formatted("enum  Unit{}", "no-such-rustfmt"),
-            ("enum  Unit{}".to_string(), vec![])
-        );
     }
 
     #[test]
-    fn warns_about_what_it_does_not_generate() {
-        let (_, output) = resolved(
-            r"
-entities:
-  Ticket:
-    softDeletes: true
-    fields: { id: { type: bigint, primary: true, rules: 'min:10' }, code: { type: string, rules: 'regex:/\bx\B/' } }
-",
+    fn reports_once_that_rustfmt_is_missing() {
+        let (_, mut output) = resolved("entities: { Post: { fields: { title: string } } }");
+        let before: Vec<String> = output.files.iter().map(|file| file.content.clone()).collect();
+        let warnings = format_files(&mut output.files, Path::new("."), "no-such-rustfmt");
+        let start = "rustfmt could not run, so the files are not formatted, fix it and run 'cargo fmt': ";
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            (warnings[0].code.as_str(), &warnings[0].entity),
+            ("unformatted_code", &None)
         );
-        let codes: Vec<&str> = output.warnings.iter().map(|warning| warning.code.as_str()).collect();
-        assert_eq!(codes, ["unsupported_option", "unsupported_rule", "incomplete_tests"]);
-        let tests = &output.files.last().unwrap().content;
-        assert!(
-            !tests.contains("payload") && tests.contains("missing_fields_are_rejected"),
-            "{tests}"
-        );
+        assert!(warnings[0].message.starts_with(start), "{}", warnings[0].message);
+        assert!(output.files.iter().map(|file| &file.content).eq(&before));
     }
 }

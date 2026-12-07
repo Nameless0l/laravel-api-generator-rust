@@ -4,6 +4,9 @@ use crate::naming::{is_identifier, names, rust_ident};
 use crate::{Field, FieldType, Warning};
 
 pub(crate) const LONGEST_STRING: usize = 1_000;
+pub(crate) const LONGEST_UNIQUE: usize = 768;
+const BOUNDS: [&str; 5] = ["min", "max", "size", "between", "multiple_of"];
+const COMPARISONS: [&str; 4] = ["gt", "gte", "lt", "lte"];
 
 #[derive(Debug, Default)]
 pub struct Rules {
@@ -107,7 +110,7 @@ pub(crate) fn lengths(field: &Field) -> Range<usize> {
     let high = high.or((field.ty == FieldType::String).then_some(255));
     let longest = match field.ty {
         FieldType::String if field.primary => 255,
-        FieldType::String if field.unique => 768,
+        FieldType::String if field.unique => LONGEST_UNIQUE,
         FieldType::String if field.default.is_some() => LONGEST_STRING,
         _ => usize::MAX,
     };
@@ -115,7 +118,7 @@ pub(crate) fn lengths(field: &Field) -> Range<usize> {
 }
 
 pub(crate) fn needs_bigint(field: &Field) -> bool {
-    let (low, high) = integers(field);
+    let (low, high) = intersection(parsed(field).filter_map(|(name, args)| integer_range(as_bound(name), args)));
     let step = args_of(field, "multiple_of").and_then(|args| args.parse().ok());
     let default = field.default.as_ref().and_then(|default| default.parse().ok());
     let mut numbers = [low, high, step, default].into_iter().flatten();
@@ -131,28 +134,63 @@ pub(crate) fn reals(field: &Field) -> Range<f64> {
     if field.ty != FieldType::Decimal {
         return (low, high);
     }
-    let limit = 10f64.powi(whole_digits(field) as i32) - 0.01;
+    let edge: f64 = format!("1e{}", whole_digits(field)).parse().unwrap_or(f64::MAX);
+    let limit = (edge - 0.01).min(edge.next_down());
     (low.or(Some(-limit)), high.or(Some(limit)))
 }
 
+pub(crate) fn too_precise(field: &Field) -> Option<&str> {
+    let significant = |number: &str| {
+        let mantissa = number.split(['e', 'E']).next().unwrap_or_default().replace('.', "");
+        mantissa.trim_start_matches(['+', '-', '0']).trim_end_matches('0').len()
+    };
+    let mut numbers = numbers(field, &BOUNDS);
+    numbers.find(|number| field.ty == FieldType::Decimal && significant(number) > 15)
+}
+
 pub(crate) fn decimal_size(field: &Field) -> (usize, usize) {
-    let written = [args_of(field, "multiple_of"), field.default.as_deref()];
+    let written = numbers(field, &BOUNDS)
+        .chain(numbers(field, &COMPARISONS))
+        .chain(field.default.as_deref());
     let allowed = args_of(field, "decimal").and_then(|args| list(args).last()?.parse().ok());
-    let places = written.into_iter().flatten().map(written_places).chain(allowed).max();
+    let places = written.map(written_places).chain(allowed).max();
     let places = places.unwrap_or_default().clamp(2, 30);
     (whole_digits(field) + places, places)
 }
 
 pub(crate) fn written_places(number: &str) -> usize {
-    number.split_once('.').map_or(0, |(_, places)| places.len())
+    let (mantissa, exponent) = number.split_once(['e', 'E']).unwrap_or((number, "0"));
+    let places = mantissa.split_once('.').map_or(0, |(_, places)| places.len());
+    let exponent: i16 = exponent.parse().unwrap_or(0);
+    places.saturating_add_signed(-isize::from(exponent))
+}
+
+fn numbers<'a>(field: &'a Field, rules: &[&str]) -> impl Iterator<Item = &'a str> {
+    parsed(field)
+        .filter(|(name, _)| rules.contains(name))
+        .flat_map(|(_, args)| list(args))
+        .filter(|number| number.parse::<f64>().is_ok_and(f64::is_finite))
+}
+
+fn as_bound(name: &str) -> &str {
+    match name {
+        "gt" | "gte" => "min",
+        "lt" | "lte" => "max",
+        _ => name,
+    }
 }
 
 fn whole_digits(field: &Field) -> usize {
-    let (low, high) = declared_reals(field);
+    let (low, high) = intersection(parsed(field).filter_map(|(name, args)| real_range(as_bound(name), args)));
     let default = field.default.as_ref().and_then(|default| default.parse().ok());
     let digits = |number: f64| format!("{:.0}", number.trunc().abs()).len();
-    let widest = [low, high, default].into_iter().flatten().map(digits).max();
-    widest.unwrap_or_default().clamp(6, 35)
+    let needed = [low, high, default].into_iter().flatten().map(digits);
+    let allowed = parsed(field).filter_map(|(name, args)| match name {
+        "digits" | "max_digits" => list(args).first()?.parse().ok(),
+        "digits_between" => list(args).get(1)?.parse().ok(),
+        _ => None,
+    });
+    needed.chain(allowed).max().unwrap_or_default().clamp(6, 35)
 }
 
 fn declared_reals(field: &Field) -> Range<f64> {
@@ -406,8 +444,18 @@ fn delimited(args: &str) -> Option<(char, &str, &str)> {
         other => other,
     };
     let (body, flags) = args[open.len_utf8()..].rsplit_once(close)?;
-    let is_escaped = (body.len() - body.trim_end_matches('\\').len()) % 2 == 1;
-    (!is_escaped && flags.chars().all(|flag| flag.is_ascii_alphabetic())).then_some((open, body, flags))
+    let mut depth = 0usize;
+    let mut chars = body.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            chars.next()?;
+        } else if open != close && ch == open {
+            depth += 1;
+        } else if open != close && ch == close {
+            depth = depth.checked_sub(1)?;
+        }
+    }
+    (depth == 0 && flags.chars().all(|flag| flag.is_ascii_alphabetic())).then_some((open, body, flags))
 }
 
 pub(crate) fn pattern(args: &str) -> Option<String> {
@@ -540,6 +588,10 @@ mod tests {
         same(r"not_regex:/^a\/|b$/ |max:3", &[r"not_regex:/^a\/|b$/", "max:3"]);
         same("regex:{^(a|b)$}|max:3", &["regex:{^(a|b)$}", "max:3"]);
         same("regex:/^a|max:3", &["regex:/^a|max:3"]);
+        same("min:1| Regex:/^a{1,3}$/|max:3", &["min:1", "regex:/^a{1,3}$/", "max:3"]);
+        same(r"regex:/^a\\/|max:3", &[r"regex:/^a\\/", "max:3"]);
+        same("regex:{^(a{2}|b)$}|max:3", &["regex:{^(a{2}|b)$}", "max:3"]);
+        same(r"regex:(^\(|(a|b)$)i|max:3", &[r"regex:(^\(|(a|b)$)i", "max:3"]);
     }
 
     #[test]
@@ -584,6 +636,43 @@ mod tests {
         assert_eq!(
             store("decimal", "decimal:2,4|between:0,1"),
             "required, between(0, 1), decimal(2, 4)"
+        );
+    }
+
+    #[test]
+    fn a_decimal_holds_every_number_of_its_rules() {
+        let size = |spec: &str, rules: &str| {
+            let mut field = parse_shorthand("price", spec).unwrap();
+            field.rules = split(rules);
+            decimal_size(&field)
+        };
+        for (rules, expected) in [
+            ("", (8, 2)),
+            ("digits:7", (9, 2)),
+            ("max_digits:7", (9, 2)),
+            ("digits_between:2,7", (9, 2)),
+            ("min_digits:7", (8, 2)),
+            ("min:0|max:999999.999", (9, 3)),
+            ("between:0.0001,5", (10, 4)),
+            ("size:1.12345", (11, 5)),
+            ("gte:0.125", (9, 3)),
+            ("lt:100000000", (11, 2)),
+            ("gt:other", (8, 2)),
+        ] {
+            assert_eq!(size("decimal", rules), expected, "{rules}");
+        }
+        assert_eq!(size("decimal default=1e-5", ""), (11, 5));
+        assert_eq!(size("decimal default=1.5e3", ""), (8, 2));
+    }
+
+    #[test]
+    fn a_decimal_never_accepts_more_than_its_column() {
+        let between = |rule: &str| rules_of("decimal", &[rule]).store.remove(1);
+        assert_eq!(between("digits:13"), "between(-9999999999999.99, 9999999999999.99)");
+        assert_eq!(between("digits:15"), "between(-999999999999999.9, 999999999999999.9)");
+        assert_eq!(
+            between("max:100000000000000000000"),
+            "between(-999999999999999900000, 100000000000000000000)"
         );
     }
 

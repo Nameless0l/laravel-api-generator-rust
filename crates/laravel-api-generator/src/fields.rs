@@ -1,7 +1,7 @@
 use chrono::{FixedOffset, NaiveDate, NaiveTime};
 
 use crate::naming::{is_identifier, variant_name};
-use crate::rules::lengths;
+use crate::rules::{lengths, too_precise};
 use crate::{Field, FieldType, GeneratorError};
 
 pub fn parse_fields(input: &str) -> Result<Vec<Field>, GeneratorError> {
@@ -74,6 +74,20 @@ pub fn check_field(field: &Field) -> Result<(), GeneratorError> {
         )
     {
         return fail("a primary key must be a string, an integer, a bigint or a uuid");
+    }
+    let values = match &field.ty {
+        FieldType::Enum(values) => Some(values.len()),
+        FieldType::Boolean => Some(2),
+        _ => None,
+    };
+    if let Some(count) = values.filter(|_| field.unique) {
+        return fail(&format!("'unique' allows one row per value, {count} in all, remove it"));
+    }
+    if field.unique && field.ty == FieldType::Json {
+        return fail("a json column cannot be unique, remove 'unique'");
+    }
+    if let Some(number) = too_precise(field) {
+        return fail(&format!("'{number}' has more than 15 significant digits, round it"));
     }
     if let Some(default) = &field.default {
         let valid = match &field.ty {
@@ -485,6 +499,52 @@ mod tests {
             message("number:integer:primary:default=3000000000"),
             "field 'number': '3000000000' is not a valid default"
         );
+    }
+
+    #[test]
+    fn rejects_unique_where_it_cannot_work() {
+        assert_eq!(
+            message("plan:enum(free,pro,team):unique"),
+            "field 'plan': 'unique' allows one row per value, 3 in all, remove it"
+        );
+        assert_eq!(
+            message("active:boolean:unique"),
+            "field 'active': 'unique' allows one row per value, 2 in all, remove it"
+        );
+        assert_eq!(
+            message("data:json:unique"),
+            "field 'data': a json column cannot be unique, remove 'unique'"
+        );
+    }
+
+    #[test]
+    fn rejects_the_numbers_a_decimal_rule_would_round() {
+        let check = |ty: FieldType, rule: &str| {
+            check_field(&Field {
+                rules: vec![rule.to_string()],
+                ..Field::new("price", ty)
+            })
+        };
+        for (rule, number) in [
+            ("max:99999999999999999999", "99999999999999999999"),
+            ("between:-0.1234567890123456,5", "-0.1234567890123456"),
+            ("multiple_of:0.0012345678901234567", "0.0012345678901234567"),
+        ] {
+            assert_eq!(
+                check(FieldType::Decimal, rule).unwrap_err().to_string(),
+                format!("field 'price': '{number}' has more than 15 significant digits, round it")
+            );
+        }
+        for rule in [
+            "max:100000000000000000000",
+            "min:-123456789012.345",
+            "size:0.000000000000000001",
+            "lt:99999999999999999999",
+            "max:other",
+        ] {
+            assert!(check(FieldType::Decimal, rule).is_ok(), "{rule}");
+        }
+        assert!(check(FieldType::Bigint, "max:9223372036854775807").is_ok());
     }
 
     #[test]
