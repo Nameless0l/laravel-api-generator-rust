@@ -91,7 +91,7 @@ struct Sync {
     model: String,
     key: String,
     table: String,
-    column: Option<String>,
+    column: String,
 }
 
 #[derive(Serialize)]
@@ -805,7 +805,7 @@ fn syncs(graph: &Graph, entity: &Entity) -> Vec<Sync> {
         model: relation.target().to_string(),
         key: rust_ident(&graph.key(relation.target()).name),
         table: relation.pivot_table.clone().unwrap_or_default(),
-        column: (graph.key(relation.target()).ty != KeyType::Uuid).then(|| join_key(graph, relation.target())),
+        column: join_key(graph, relation.target()),
     };
     related(entity, RelationKind::BelongsToMany).map(sync).collect()
 }

@@ -286,9 +286,7 @@ async fn {{ sync.relation }}_are_synced(app: Application) -> laravel::Result<()>
         .await
         .assert_ok();
     app.assert_database_count("{{ sync.table }}", 1).await;
-{% if sync.column %}
     app.assert_database_has("{{ sync.table }}", json!({ "{{ sync.column }}": related[0].{{ sync.key }} })).await;
-{% endif %}
 
     Ok(())
 }
