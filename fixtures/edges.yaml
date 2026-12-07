@@ -1,0 +1,50 @@
+entities:
+  Station:
+    fields:
+      uuid: uuid primary
+      label: { type: string, unique: true, rules: 'max:2000' }
+      summary: { type: string, nullable: true, rules: 'max:5000' }
+      history: { type: text, nullable: true, rules: 'max:20000' }
+      serial: { type: integer, rules: 'digits:13' }
+      badge: { type: string, nullable: true, rules: 'starts_with:A|regex:/^B+$/' }
+      state: enum(open)
+      terms: { type: boolean, rules: accepted }
+      closed: boolean nullable
+    relations:
+      remarks: morphMany Remark type
+      main_remark: morphOne Remark mainTarget
+
+  Shelf:
+    fields:
+      number: integer primary
+      place: string nullable unique
+    relations:
+      labels: morphMany Label
+
+  Depot:
+    fields:
+      code: bigint primary
+      level: enum(low,high) nullable
+      stock: bigint default=5000000000
+    relations:
+      stickers: morphMany Sticker
+
+  Remark:
+    fields:
+      approved: boolean default=true
+    relations:
+      type: morphTo
+      mainTarget: morphTo
+      stations: belongsToMany Station
+
+  Label:
+    fields:
+      color: string default=red
+    relations:
+      owner: morphTo
+
+  Sticker:
+    fields:
+      size: decimal nullable
+    relations:
+      holder: morphTo
