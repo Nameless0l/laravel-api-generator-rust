@@ -51,7 +51,10 @@ pub enum GeneratorError {
     },
     #[error("entity '{entity}': '{name}' is generated or declared twice, remove or rename it")]
     DuplicateName { entity: String, name: String },
-    #[error("entity '{entity}': {path} already creates the table '{table}', choose another name")]
+    #[error(
+        "entity '{entity}': {path} already creates the table '{table}', choose another name, \
+         or restore .api-generator/manifest.json if cargo fullapi wrote this file"
+    )]
     TableExists {
         entity: String,
         table: String,

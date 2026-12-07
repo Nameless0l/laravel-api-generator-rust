@@ -84,6 +84,7 @@ fn run(args: &Args) -> Result<Plan, GeneratorError> {
         warnings: schema.warnings,
         whole_schema: args.name.is_none(),
         force: args.force,
+        dry_run: args.dry_run,
         stamp: chrono::Utc::now().naive_utc(),
     };
     let plan = generate(&root, request)?;

@@ -118,11 +118,9 @@ pub fn register_seeder(content: &str, module: &str) -> Patch {
         return Patch::Missing(UNREADABLE.to_string());
     }
     let mut text = content.to_string();
-    let called = format!("{module} ( )");
-    if find(&source.code, &called)
-        .or(find(&source.comments, &called))
-        .is_none()
-    {
+    let is_called =
+        calls(&source.code, &format!("{module} ( )")) || calls(&source.comments, &format!("{module} ( ) . await"));
+    if !is_called {
         let Some(next) = source.insert_before_the_end("fn database (", &call) else {
             return Patch::Missing(format!(
                 "add `{declaration}`, `{export}` and, in the default seeder, `{call}`"
@@ -593,15 +591,24 @@ fn registers(tokens: &[Token], module: &str) -> bool {
         }
         let is_handler = first == index || matches!(text(index - 2), "handlers" | "self");
         let in_resource = first >= 3 && find(&tokens[first - 3..first], "resource ! (") == Some(0);
+        let before = first.checked_sub(1).map_or("", text);
         let after = [text(index + 1), text(index + 2)];
         let is_used = match after {
             [")", _] | ["::", "{"] if in_resource => true,
-            ["::" | "as", _] => !in_resource,
+            ["::", _] => !in_resource && matches!(before, "(" | "," | "=" | "{" | "use"),
             _ => false,
         };
         is_handler && is_used
     };
+    let is_renamed = |import: &Import| import.path.ends_with(&["handlers", module]) && import.name != module;
     (0..tokens.len()).any(|index| tokens[index].text == module && is_registered(index))
+        || imports(tokens).iter().any(is_renamed)
+}
+
+fn calls(tokens: &[Token], call: &str) -> bool {
+    let is_function = |index: usize| index == 0 || tokens[index - 1].text != ".";
+    let mut windows = tokens.windows(call.split(' ').count()).enumerate();
+    windows.any(|(index, window)| find(window, call).is_some() && is_function(index))
 }
 
 fn declaration(tokens: &[Token], module: &str) -> Option<usize> {
@@ -981,8 +988,20 @@ pub fn routes(route: &mut Router) {
     fn a_comment_that_only_names_a_module_changes_nothing() {
         let models = "// Use post::Post to write an article; each mod has one.\nmod user;\n";
         assert!(applied(model(models, "post", &["Post"], &[])).contains("mod post;\n"));
-        let routes = "pub fn routes(route: &mut Router) {\n    // The posts, and their comments.\n}\n";
-        assert!(applied(register_resource(routes, "posts", "resource!(posts);")).contains("resource!(posts);"));
+        for comment in [
+            "The posts, and their comments.",
+            "The mobile application reads posts as JSON.",
+            "See posts::index for the filters.",
+        ] {
+            let routes = format!("pub fn routes(route: &mut Router) {{\n    // {comment}\n}}\n");
+            let patch = register_resource(&routes, "posts", "resource!(posts);");
+            assert!(applied(patch).contains("    resource!(posts);\n"), "{comment}");
+        }
+        for line in ["user.posts().create(3).await?;", "// posts() needs the users."] {
+            let seeders = format!("pub async fn database() -> laravel::Result<()> {{\n    {line}\n    Ok(())\n}}\n");
+            let patch = register_seeder(&seeders, "posts");
+            assert!(applied(patch).contains("    posts().await?;\n"), "{line}");
+        }
     }
 
     #[test]

@@ -25,6 +25,7 @@ pub struct GenerateRequest {
     pub warnings: Vec<Warning>,
     pub whole_schema: bool,
     pub force: bool,
+    pub dry_run: bool,
     pub stamp: NaiveDateTime,
 }
 
@@ -148,8 +149,13 @@ pub fn generate(root: &Path, request: GenerateRequest) -> Result<Plan, Generator
                 message += ", so it misses the new version";
             }
             if advised.insert(entity.clone()) {
+                message += if request.dry_run {
+                    ". Run the command without --dry-run first, then "
+                } else {
+                    ". "
+                };
                 message += &format!(
-                    ". 'cargo fullapi {entity} --force' replaces the files of {entity} and loses your edits, \
+                    "'cargo fullapi {entity} --force' replaces the files of {entity} and loses your edits, \
                      policies included. 'cargo fullapi {entity} --force --dry-run --json' shows the new content first"
                 );
             }
@@ -194,12 +200,21 @@ pub fn generate(root: &Path, request: GenerateRequest) -> Result<Plan, Generator
 
 fn explain(error: GeneratorError, entities: &[Entity], outside: &[&Entity]) -> GeneratorError {
     let message = error.to_string();
+    let is_asked = |suspect: &Entity| {
+        let mut run = entities.iter().filter(|entity| !outside.contains(entity));
+        run.any(|entity| {
+            entity
+                .relations
+                .iter()
+                .any(|relation| relation.target() == suspect.name)
+        })
+    };
     let takes_part = |suspect: &&&Entity| {
         let others = entities.iter().filter(|entity| entity.name != suspect.name);
         let without = resolve(others.cloned().collect()).err();
         without.is_none_or(|error| error.to_string() != message)
     };
-    match outside.iter().find(takes_part) {
+    match outside.iter().filter(|entity| !is_asked(entity)).find(takes_part) {
         Some(entity) => GeneratorError::NotInSchema {
             entity: entity.name.clone(),
             error: Box::new(error),

@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::naming::is_identifier;
 use crate::{Entity, GeneratorError};
 
 pub const MANIFEST_PATH: &str = ".api-generator/manifest.json";
@@ -69,6 +70,12 @@ impl Manifest {
         if let Some(path) = manifest.files.keys().find(|path| !is_inside(path)) {
             return Err(GeneratorError::InvalidManifest(format!(
                 "'{path}' is outside the application, remove this entry"
+            )));
+        }
+        let is_named = |name: &str, entity: &Entity| is_identifier(name) && entity.name == name;
+        if let Some((name, _)) = manifest.entities.iter().find(|(name, entity)| !is_named(name, entity)) {
+            return Err(GeneratorError::InvalidManifest(format!(
+                "'{name}' is not the name of its entity, remove this entry"
             )));
         }
         Ok(Self {
@@ -187,6 +194,18 @@ mod tests {
             refusal(r#"{ "version": 2, "files": [] }"#),
             "the manifest cannot be read: its version is 2 and this command knows version 1, update cargo-fullapi"
         );
+    }
+
+    #[test]
+    fn rejects_an_entity_without_its_name() {
+        for (key, name) in [("../../Evil", "../../Evil"), ("Post", "Comment"), ("", "")] {
+            assert_eq!(
+                refusal(&format!(
+                    r#"{{ "version": 1, "files": {{}}, "entities": {{ "{key}": {{ "name": "{name}", "fields": [] }} }} }}"#
+                )),
+                format!("the manifest cannot be read: '{key}' is not the name of its entity, remove this entry")
+            );
+        }
     }
 
     #[test]

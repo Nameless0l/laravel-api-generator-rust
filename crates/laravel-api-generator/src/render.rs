@@ -125,8 +125,9 @@ fn format_file(file: &mut Rendered, app: &Path, program: &str) -> Option<Warning
         }
         Err(errors) => {
             let error = errors.lines().next().unwrap_or_default();
-            let message =
-                format!("rustfmt could not run, so the files are not formatted, fix it and run 'cargo fmt': {error}");
+            let message = format!(
+                "rustfmt could not run, so the files are not formatted, fix it and run the command again: {error}"
+            );
             Some(Warning::new("unformatted_code", message))
         }
     }
@@ -360,7 +361,7 @@ entities:
         let (_, mut output) = resolved("entities: { Post: { fields: { title: string } } }");
         let before: Vec<String> = output.files.iter().map(|file| file.content.clone()).collect();
         let warnings = format_files(&mut output.files, Path::new("."), "no-such-rustfmt");
-        let start = "rustfmt could not run, so the files are not formatted, fix it and run 'cargo fmt': ";
+        let start = "rustfmt could not run, so the files are not formatted, fix it and run the command again: ";
         assert_eq!(warnings.len(), 1);
         assert_eq!(
             (warnings[0].code.as_str(), &warnings[0].entity),

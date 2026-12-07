@@ -17,6 +17,18 @@ const LARGE: &str = "entities: { Post: { fields: { title: string, body: text } }
 const ADVICE: &str = ". 'cargo fullapi Post --force' replaces the files of Post and loses your edits, \
                       policies included. 'cargo fullapi Post --force --dry-run --json' shows the new content first";
 
+fn request(yaml: &str, force: bool, dry_run: bool) -> GenerateRequest {
+    let schema = parse_schema(yaml, "api-schema.yaml").unwrap();
+    GenerateRequest {
+        entities: schema.entities,
+        warnings: schema.warnings,
+        whole_schema: true,
+        force,
+        dry_run,
+        stamp: stamp(),
+    }
+}
+
 struct App(tempfile::TempDir);
 
 impl App {
@@ -64,15 +76,7 @@ impl App {
     }
 
     fn generate(&self, yaml: &str, force: bool) -> Result<Plan, GeneratorError> {
-        let schema = parse_schema(yaml, "api-schema.yaml").unwrap();
-        let request = GenerateRequest {
-            entities: schema.entities,
-            warnings: schema.warnings,
-            whole_schema: true,
-            force,
-            stamp: stamp(),
-        };
-        generate(self.0.path(), request)
+        generate(self.0.path(), request(yaml, force, false))
     }
 
     fn plan(&self, yaml: &str) -> Plan {
@@ -185,6 +189,9 @@ fn a_kept_file_says_what_it_misses_and_what_force_costs() {
             .collect()
     };
     let missed = "was edited by hand and kept, so it misses the new version";
+    let tried = generate(app.0.path(), request(LARGE, false, true)).unwrap();
+    let advice = ADVICE.replacen(". ", ". Run the command without --dry-run first, then ", 1);
+    assert_eq!(kept(tried)[0], format!("src/models/post.rs {missed}{advice}"));
     assert_eq!(
         kept(app.run(LARGE)),
         [
@@ -269,6 +276,13 @@ fn an_error_about_an_entity_that_left_the_schema_says_so() {
 
     let wrong = "entities: { Post: { fields: { title: string }, relations: { comments: morphMany Nothing } } }";
     let error = app.generate(wrong, false).unwrap_err();
+    assert!(!error.to_string().contains("manifest.json"), "{error}");
+
+    let app = App::new();
+    app.run("entities: { Tag: { fields: { name: string } } }");
+    let twice = "entities: { Post: { fields: { tag_ids: string }, relations: { tags: belongsToMany Tag } } }";
+    let error = app.generate(twice, false).unwrap_err();
+    assert_eq!(error.code(), "duplicate_name");
     assert!(!error.to_string().contains("manifest.json"), "{error}");
 }
 
@@ -397,7 +411,7 @@ fn an_existing_table_is_refused_even_with_force() {
     assert_eq!(
         refusal("Session").to_string(),
         "entity 'Session': database/migrations/0001_01_01_000000_create_users_table.rs already creates the table \
-         'sessions', choose another name"
+         'sessions', choose another name, or restore .api-generator/manifest.json if cargo fullapi wrote this file"
     );
     assert_eq!(refusal("Job").code(), "table_exists");
     assert_eq!(refusal("JobBatch").code(), "table_exists");
@@ -418,7 +432,9 @@ fn a_migration_written_by_hand_is_refused_even_with_force() {
     for force in [false, true] {
         assert_eq!(
             app.generate(SMALL, force).unwrap_err().to_string(),
-            format!("entity 'Post': {path} already creates the table 'posts', choose another name")
+            format!(
+                "entity 'Post': {path} already creates the table 'posts', choose another name, or restore .api-generator/manifest.json if cargo fullapi wrote this file"
+            )
         );
     }
 }
