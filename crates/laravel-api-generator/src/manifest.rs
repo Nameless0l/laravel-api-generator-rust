@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Component, Path};
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use crate::{Entity, GeneratorError};
 
 pub const MANIFEST_PATH: &str = ".api-generator/manifest.json";
+const VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrackedFile {
@@ -33,7 +34,7 @@ pub struct Manifest {
 impl Default for Manifest {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: VERSION,
             generator: env!("CARGO_PKG_VERSION").to_string(),
             laravel_rust: None,
             files: BTreeMap::new(),
@@ -49,8 +50,27 @@ impl Manifest {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(GeneratorError::io(MANIFEST_PATH, error)),
         };
-        let manifest: Self =
-            serde_json::from_str(&text).map_err(|error| GeneratorError::InvalidManifest(error.to_string()))?;
+        #[derive(Deserialize)]
+        struct Header {
+            version: u32,
+        }
+        let unreadable = |error: serde_json::Error| GeneratorError::InvalidManifest(error.to_string());
+        let Header { version } = serde_json::from_str(&text).map_err(unreadable)?;
+        if version != VERSION {
+            return Err(GeneratorError::InvalidManifest(format!(
+                "its version is {version} and this command knows version {VERSION}, update cargo-fullapi"
+            )));
+        }
+        let manifest: Self = serde_json::from_str(&text).map_err(unreadable)?;
+        let is_inside = |path: &str| {
+            let mut components = Path::new(path).components();
+            components.all(|component| matches!(component, Component::Normal(_)))
+        };
+        if let Some(path) = manifest.files.keys().find(|path| !is_inside(path)) {
+            return Err(GeneratorError::InvalidManifest(format!(
+                "'{path}' is outside the application, remove this entry"
+            )));
+        }
         Ok(Self {
             generator: env!("CARGO_PKG_VERSION").to_string(),
             ..manifest
@@ -150,10 +170,35 @@ mod tests {
         assert_eq!(manifest.migration_of("posts"), Some(new.as_str()));
     }
 
+    fn refusal(text: &str) -> String {
+        let error = Manifest::load(store(text).path()).unwrap_err();
+        assert_eq!(error.code(), "invalid_manifest");
+        error.to_string()
+    }
+
     #[test]
     fn rejects_a_broken_manifest() {
-        let dir = store("{");
-        let error = Manifest::load(dir.path()).unwrap_err();
-        assert_eq!(error.code(), "invalid_manifest");
+        refusal("{");
+    }
+
+    #[test]
+    fn rejects_a_version_it_does_not_know() {
+        assert_eq!(
+            refusal(r#"{ "version": 2, "files": [] }"#),
+            "the manifest cannot be read: its version is 2 and this command knows version 1, update cargo-fullapi"
+        );
+    }
+
+    #[test]
+    fn rejects_a_path_outside_the_application() {
+        for path in ["../posts.rs", "src/../../posts.rs", "/etc/posts.rs", "src/.."] {
+            let file = r#"{ "entity": "Post", "kind": "model", "hash": "" }"#;
+            assert_eq!(
+                refusal(&format!(r#"{{ "version": 1, "files": {{ "{path}": {file} }} }}"#)),
+                format!("the manifest cannot be read: '{path}' is outside the application, remove this entry")
+            );
+        }
+        #[cfg(windows)]
+        refusal(r#"{ "version": 1, "files": { "C:x.rs": { "entity": null, "kind": "model", "hash": "" } } }"#);
     }
 }

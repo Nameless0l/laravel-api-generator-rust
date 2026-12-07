@@ -1,4 +1,6 @@
+use std::ffi::OsString;
 use std::path::Path;
+use std::process::Stdio;
 
 use assert_cmd::Command;
 use predicates::prelude::*;
@@ -133,6 +135,45 @@ fn a_run_says_what_changed_and_what_comes_next() {
 }
 
 #[test]
+fn the_new_content_of_a_kept_file_is_shown_before_force() {
+    let app = App::with_schema("api-schema.yaml");
+    app.command(&[]).assert().success();
+    let edited = app.read("src/models/city.rs") + "// mine\n";
+    std::fs::write(app.0.path().join("src/models/city.rs"), &edited).unwrap();
+    app.command(&["City", "--fields=name:string,zip:string"])
+        .assert()
+        .success()
+        .stderr(contains(
+            "'cargo fullapi City --force --dry-run --json' shows the new content first",
+        ));
+
+    let document = app.json(&["City", "--force", "--dry-run"]);
+    let model = file(&document, "src/models/city.rs");
+    assert_eq!(model["action"], "update");
+    assert!(model["content"].as_str().unwrap().contains("pub zip: String"));
+    assert_eq!(app.read("src/models/city.rs"), edited);
+}
+
+#[test]
+fn only_a_whole_schema_reports_the_entities_it_lacks() {
+    let app = App::with_schema("api-schema.yaml");
+    app.command(&[]).assert().success();
+    let fields = "--fields=name:string,code:string";
+    app.command(&["Country", fields, "--dry-run"])
+        .assert()
+        .success()
+        .stderr(contains("missing from this schema").not());
+    app.command(&["--schema=-", "--dry-run"])
+        .write_stdin("entities: { Country: { fields: { name: string } } }")
+        .assert()
+        .success()
+        .stderr(contains(
+            "warning: City is recorded in .api-generator/manifest.json and missing from this schema, \
+             its relations still apply to Country",
+        ));
+}
+
+#[test]
 fn an_entity_is_generated_again_by_name() {
     let app = App::with_schema("api-schema.yaml");
     app.command(&[]).assert().success();
@@ -181,6 +222,34 @@ fn errors_are_printed_as_text_or_json() {
         assert!(text.contains(message), "{args:?}: {text}");
     }
     assert_eq!(app.json(&["--nope"])["errors"][0]["code"], "invalid_request");
+}
+
+#[test]
+fn an_argument_that_is_not_unicode_is_refused() {
+    #[cfg(windows)]
+    let name: OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0xD800]);
+    #[cfg(unix)]
+    let name: OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![0xff]);
+    App::new()
+        .command(&[])
+        .arg(name)
+        .assert()
+        .code(1)
+        .stderr(contains("invalid UTF-8").and(contains("panicked").not()));
+}
+
+#[test]
+fn a_closed_pipe_does_not_stop_the_run() {
+    for args in [&[][..], &["--json"], &["--dry-run"]] {
+        let app = App::with_schema("api-schema.yaml");
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_cargo-fullapi"));
+        command.arg("--path").arg(app.0.path()).args(args);
+        let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        drop(child.stdout.take());
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert_eq!(app.exists("tests/cities.rs"), args != ["--dry-run"], "{args:?}");
+    }
 }
 
 #[test]

@@ -142,14 +142,16 @@ GET /api/posts?filter[status]=draft&sort=-created_at,title&page=2&per_page=50
 `.api-generator/manifest.json` records every entity and every generated file. Commit it.
 
 - The same command twice changes nothing.
-- A file you edited is kept and reported, unless you pass `--force`.
+- A file you edited is kept and reported, unless you pass `--force`. After a change of the schema, complete it by hand: a model whose policy you edited does not get the new fields, and `--force` replaces the policy with the open one.
 - `cargo fullapi Post` alone writes `Post` again from its recorded definition.
 - A new relation updates the files of the other entity too.
+- A table that another migration creates is refused, even with `--force`.
 
 ## Limits of this beta
 
 - `User` belongs to the application. Relations toward it work (`author: belongsTo User`, `members: belongsToMany User`), its model and its table are never changed.
 - A many-to-many relation between an entity and itself is refused.
+- An entity that you rename or take out of the schema stays recorded, and its relations still apply to the others. To remove it, delete its files, its lines in the four [files that declare it](#what-each-entity-gets) and its entries in `.api-generator/manifest.json`.
 - Soft deletes are read and reported, and the rows are deleted for good.
 - Rules that compare two fields, such as `same:other` or `after:starts_at`, are skipped with a warning.
 - The options of the PHP package that have no Rust counterpart, such as `query_builder` or `pest`, are ignored with a warning.

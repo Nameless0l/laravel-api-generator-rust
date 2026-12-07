@@ -1,4 +1,5 @@
-use std::io::Read;
+use std::ffi::OsString;
+use std::io::{ErrorKind, Read, Write, stderr, stdout};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -9,7 +10,7 @@ use laravel_api_generator::manifest::Manifest;
 use laravel_api_generator::naming::model_name;
 use laravel_api_generator::schema::{Schema, parse_schema};
 use laravel_api_generator::workspace::{Action, FileChange, Plan};
-use laravel_api_generator::{Entity, GeneratorError};
+use laravel_api_generator::{Entity, GeneratorError, Warning};
 use serde_json::{Value, json};
 
 #[derive(Parser)]
@@ -36,12 +37,15 @@ struct Args {
     dry_run: bool,
     #[arg(long, help = "Print one JSON document")]
     json: bool,
-    #[arg(long, help = "Overwrite files edited by hand or written by someone else")]
+    #[arg(
+        long,
+        help = "Overwrite files edited by hand or written by someone else, except a migration that creates the same table"
+    )]
     force: bool,
 }
 
 fn main() -> ExitCode {
-    let mut argv: Vec<String> = std::env::args().collect();
+    let mut argv: Vec<OsString> = std::env::args_os().collect();
     if argv.get(1).is_some_and(|arg| arg == "fullapi") {
         argv.remove(1);
     }
@@ -60,16 +64,14 @@ fn main() -> ExitCode {
             return code.into();
         }
     };
-    match run(&args) {
-        Ok(plan) => {
-            if json {
-                println!("{}", document(&plan, dry_run));
-            } else {
-                print_text(&plan, dry_run);
-            }
-            ExitCode::SUCCESS
-        }
-        Err(error) => fail(&error, json, dry_run),
+    let printed = match run(&args) {
+        Ok(plan) if json => writeln!(stdout(), "{}", document(&plan, dry_run)),
+        Ok(plan) => print_text(&plan, dry_run),
+        Err(error) => return fail(&error, json, dry_run),
+    };
+    match printed {
+        Err(error) if error.kind() != ErrorKind::BrokenPipe => ExitCode::FAILURE,
+        _ => ExitCode::SUCCESS,
     }
 }
 
@@ -80,6 +82,7 @@ fn run(args: &Args) -> Result<Plan, GeneratorError> {
     let request = GenerateRequest {
         entities: schema.entities,
         warnings: schema.warnings,
+        whole_schema: args.name.is_none(),
         force: args.force,
         stamp: chrono::Utc::now().naive_utc(),
     };
@@ -134,7 +137,8 @@ fn default_schema(args: &Args, root: &Path) -> Result<Schema, GeneratorError> {
     Err(GeneratorError::InvalidRequest(message.to_string()))
 }
 
-fn print_text(plan: &Plan, dry_run: bool) {
+fn print_text(plan: &Plan, dry_run: bool) -> std::io::Result<()> {
+    let mut files = String::new();
     let mut unchanged = 0;
     for change in &plan.changes {
         let label = match change.action {
@@ -146,19 +150,23 @@ fn print_text(plan: &Plan, dry_run: bool) {
             Action::Create => "create",
             Action::Update => "update",
         };
-        println!("{label:<8}{}", change.path);
+        files += &format!("{label:<8}{}\n", change.path);
     }
     if unchanged > 0 {
-        println!("{unchanged} files unchanged");
+        files += &format!("{unchanged} files unchanged\n");
     }
-    for warning in &plan.warnings {
-        eprintln!("warning: {}", warning.message);
-    }
-    if dry_run {
-        println!("Dry run, nothing was written.");
+    let warning = |warning: &Warning| format!("warning: {}\n", warning.message);
+    let warnings: String = plan.warnings.iter().map(warning).collect();
+    let next = if dry_run {
+        "Dry run, nothing was written.\n"
     } else if plan.writes().next().is_some() {
-        println!("Next: laravel migrate, then laravel db:seed");
-    }
+        "Next: laravel migrate, then laravel db:seed\n"
+    } else {
+        ""
+    };
+    let files = write!(stdout(), "{files}");
+    let warnings = write!(stderr(), "{warnings}");
+    files.and(warnings).and(write!(stdout(), "{next}"))
 }
 
 fn document(plan: &Plan, dry_run: bool) -> Value {
@@ -174,14 +182,12 @@ fn document(plan: &Plan, dry_run: bool) -> Value {
 }
 
 fn fail(error: &GeneratorError, json: bool, dry_run: bool) -> ExitCode {
-    if json {
+    let _ = if json {
         let error = json!({ "code": error.code(), "message": error.to_string() });
-        println!(
-            "{}",
-            json!({ "protocol": 1, "dryRun": dry_run, "files": [], "warnings": [], "errors": [error] })
-        );
+        let document = json!({ "protocol": 1, "dryRun": dry_run, "files": [], "warnings": [], "errors": [error] });
+        writeln!(stdout(), "{document}")
     } else {
-        eprintln!("error: {error}");
-    }
+        writeln!(stderr(), "error: {error}")
+    };
     ExitCode::FAILURE
 }

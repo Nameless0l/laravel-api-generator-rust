@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use chrono::{NaiveDate, NaiveDateTime};
-use laravel_api_generator::generate::{GenerateRequest, generate};
+use laravel_api_generator::generate::{GenerateRequest, detect, generate};
 use laravel_api_generator::schema::parse_schema;
 use laravel_api_generator::workspace::{Action, FileChange, Plan};
 use laravel_api_generator::{GeneratorError, Warning};
@@ -11,6 +11,11 @@ use pretty_assertions::assert_eq;
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures");
 const POSTS: &str = "database/migrations/2026_12_06_000001_create_posts_table.rs";
 const NOTE: &str = "entities: { Note: { fields: { body: text } } }";
+const SMALL: &str = "entities: { Post: { fields: { title: string } }, Tag: { fields: { name: string } } }";
+const LARGE: &str = "entities: { Post: { fields: { title: string, body: text } }, \
+                     Tag: { fields: { name: string, color: string } } }";
+const ADVICE: &str = ". 'cargo fullapi Post --force' replaces the files of Post and loses your edits, \
+                      policies included. 'cargo fullapi Post --force --dry-run --json' shows the new content first";
 
 struct App(tempfile::TempDir);
 
@@ -49,6 +54,11 @@ impl App {
         self.write(path, &(self.read(path) + content));
     }
 
+    fn contents(&self) -> BTreeMap<String, String> {
+        let paths = files(self.0.path()).into_iter();
+        paths.map(|path| (path.clone(), self.read(&path))).collect()
+    }
+
     fn remove(&self, path: &str) {
         std::fs::remove_file(self.0.path().join(path)).unwrap();
     }
@@ -58,6 +68,7 @@ impl App {
         let request = GenerateRequest {
             entities: schema.entities,
             warnings: schema.warnings,
+            whole_schema: true,
             force,
             stamp: stamp(),
         };
@@ -151,12 +162,138 @@ fn a_hand_edited_file_is_kept_unless_forced() {
     assert_eq!(writes(&plan), [""; 0]);
     assert_eq!(
         plan.warnings[0].message,
-        "src/models/post.rs was edited by hand and kept, 'cargo fullapi Post --force' replaces it"
+        format!("src/models/post.rs was edited by hand and kept{ADVICE}")
     );
     assert!(app.read("src/models/post.rs").contains("fn mine()"));
 
     let forced = app.generate(&blog(), true).unwrap();
     assert_eq!(writes(&forced), ["src/models/post.rs"]);
+}
+
+#[test]
+fn a_kept_file_says_what_it_misses_and_what_force_costs() {
+    let app = App::new();
+    app.run(SMALL);
+    app.append("src/models/post.rs", "\nfn mine() {}\n");
+    app.append("tests/posts.rs", "\nfn mine() {}\n");
+
+    let kept = |plan: Plan| -> Vec<String> {
+        let warnings = plan.warnings.into_iter();
+        warnings
+            .filter(|warning| warning.code == "modified_file_kept")
+            .map(|warning| warning.message)
+            .collect()
+    };
+    let missed = "was edited by hand and kept, so it misses the new version";
+    assert_eq!(
+        kept(app.run(LARGE)),
+        [
+            format!("src/models/post.rs {missed}{ADVICE}"),
+            format!("tests/posts.rs {missed}")
+        ]
+    );
+    assert_eq!(
+        kept(app.run(LARGE)),
+        [
+            format!("src/models/post.rs was edited by hand and kept{ADVICE}"),
+            "tests/posts.rs was edited by hand and kept".to_string()
+        ]
+    );
+}
+
+#[test]
+fn line_endings_stay_as_the_developer_has_them() {
+    const SHARED: [&str; 4] = [
+        "database/seeders/mod.rs",
+        "src/http/handlers/mod.rs",
+        "src/models/mod.rs",
+        "src/routes/api.rs",
+    ];
+    let app = App::new();
+    let raw = |path: &str| std::fs::read_to_string(app.0.path().join(path)).unwrap();
+    for path in SHARED {
+        app.write(path, &app.read(path).replace('\n', "\r\n"));
+    }
+    let plan = app.run(&blog());
+    for path in SHARED {
+        assert!(writes(&plan).contains(&path), "{path}");
+        assert_eq!(raw(path), app.read(path).replace('\n', "\r\n"), "{path}");
+    }
+
+    for path in ["src/models/post.rs", POSTS] {
+        app.write(path, &app.read(path).replace('\n', "\r\n"));
+    }
+    let again = app.run(&blog());
+    assert_eq!(writes(&again), [""; 0]);
+    assert_eq!(again.warnings, []);
+    let changed = app.run(&blog().replace("title: string\n      content", "headline: string\n      content"));
+    assert!(writes(&changed).contains(&"src/models/post.rs"));
+    assert_eq!(codes(&changed.warnings), ["migration_changed"]);
+}
+
+#[test]
+fn an_entity_that_left_the_schema_is_reported() {
+    let app = App::new();
+    let schema = |parent: &str| {
+        format!(
+            "entities: {{ {parent}: {{ fields: {{ name: string }}, relations: {{ posts: hasMany Post }} }}, \
+             Post: {{ fields: {{ title: string }}, relations: {{ author: belongsTo User }} }} }}"
+        )
+    };
+    assert_eq!(app.run(&schema("Category")).warnings, []);
+    let plan = app.plan(&schema("Topic"));
+    assert_eq!(codes(&plan.warnings), ["entity_not_in_schema", "migration_changed"]);
+    assert_eq!(
+        plan.warnings[0].message,
+        "Category is recorded in .api-generator/manifest.json and missing from this schema, \
+         its relations still apply to Post"
+    );
+    assert_eq!(app.plan(NOTE).warnings, []);
+}
+
+#[test]
+fn an_error_about_an_entity_that_left_the_schema_says_so() {
+    let app = App::new();
+    app.run(
+        "entities: { Post: { fields: { title: string }, relations: { comments: morphMany Comment } }, \
+         Comment: { fields: { body: text }, relations: { commentable: morphTo } } }",
+    );
+    let error = app.generate("entities: { Post: { fields: { title: string } } }", false);
+    let error = error.unwrap_err();
+    assert_eq!(error.code(), "invalid_relation");
+    assert_eq!(
+        error.to_string(),
+        "relation 'Comment.commentable': no entity points to it, add a morphOne or a morphMany toward 'Comment'. \
+         Comment is recorded in .api-generator/manifest.json and missing from this schema, its relations still apply"
+    );
+
+    let wrong = "entities: { Post: { fields: { title: string }, relations: { comments: morphMany Nothing } } }";
+    let error = app.generate(wrong, false).unwrap_err();
+    assert!(!error.to_string().contains("manifest.json"), "{error}");
+}
+
+#[test]
+fn a_many_to_many_relation_that_left_the_schema_is_reported() {
+    let app = App::new();
+    app.run(
+        "entities: { Post: { fields: { title: string }, relations: { tags: belongsToMany Tag } }, \
+         Tag: { fields: { name: string } } }",
+    );
+    let pivot = "database/migrations/2026_12_06_000002_create_post_tag_table.rs";
+    let without = "entities: { Post: { fields: { title: string } }, Tag: { fields: { name: string } } }";
+    for _ in 0..2 {
+        let plan = app.run(without);
+        assert_eq!(codes(&plan.warnings), ["unused_migration"]);
+        assert_eq!(
+            plan.warnings[0].message,
+            format!(
+                "{pivot} creates a table that no relation needs any more, delete it if it never ran, \
+                 or drop the table in a new migration"
+            )
+        );
+    }
+    app.remove(pivot);
+    assert_eq!(app.run(without).warnings, []);
 }
 
 #[test]
@@ -169,7 +306,7 @@ fn force_only_overwrites_the_entities_of_the_run() {
     let plan = app.generate(tag, true).unwrap();
     assert!(writes(&plan).contains(&"src/models/tag.rs"));
     assert!(plan.changes.iter().all(|change| change.path != "src/models/post.rs"));
-    assert_eq!(codes(&plan.warnings), ["migration_changed"]);
+    assert_eq!(codes(&plan.warnings), ["entity_not_in_schema", "migration_changed"]);
 }
 
 #[test]
@@ -267,6 +404,44 @@ fn an_existing_table_is_refused_even_with_force() {
 }
 
 #[test]
+fn a_migration_written_by_hand_is_refused_even_with_force() {
+    let app = App::new();
+    let path = "database/migrations/2026_01_01_000000_create_posts_table.rs";
+    app.write(path, "// tx.schema().create(\"posts\"\n");
+    assert_eq!(app.generate(SMALL, false).unwrap_err().code(), "untracked_file");
+    assert!(app.generate(SMALL, true).is_ok());
+
+    app.write(
+        path,
+        "tx.schema()\n    .create(\n        \"posts\",\n        |table| {},\n    )\n",
+    );
+    for force in [false, true] {
+        assert_eq!(
+            app.generate(SMALL, force).unwrap_err().to_string(),
+            format!("entity 'Post': {path} already creates the table 'posts', choose another name")
+        );
+    }
+}
+
+#[test]
+fn a_migration_of_the_generator_is_replaced_with_force() {
+    let app = App::new();
+    app.run(SMALL);
+    let path = "database/migrations/2026_12_06_000000_create_posts_table.rs";
+    app.append(path, "// mine\n");
+    assert!(change(&app.plan(LARGE), path).kept);
+    let plan = app.generate(LARGE, true).unwrap();
+    assert!(writes(&plan).contains(&path));
+
+    app.run(SMALL);
+    app.remove(".api-generator/manifest.json");
+    app.write(path, &app.read(path).replace("// mine\n", ""));
+    let plan = app.run(SMALL);
+    assert_eq!(writes(&plan), [""; 0]);
+    assert!(plan.manifest.files.contains_key(path));
+}
+
+#[test]
 fn a_parent_added_later_runs_before_its_child() {
     let app = App::new();
     app.run("entities: { City: { fields: { name: string } } }");
@@ -347,6 +522,20 @@ fn a_shared_file_that_cannot_be_completed_gets_an_instruction() {
 }
 
 #[test]
+fn a_shared_file_that_cannot_be_read_is_reported_once() {
+    let app = App::new();
+    app.append("src/models/mod.rs", "}\n");
+    let before = app.read("src/models/mod.rs");
+    let plan = app.run(SMALL);
+    assert_eq!(codes(&plan.warnings), ["anchor_not_found"]);
+    assert_eq!(
+        plan.warnings[0].message,
+        "src/models/mod.rs: its brackets do not match, correct the file and run the command again"
+    );
+    assert_eq!(app.read("src/models/mod.rs"), before);
+}
+
+#[test]
 fn only_a_laravel_rust_application_is_accepted() {
     let app = App::new();
     for (cargo, accepted) in [
@@ -376,4 +565,57 @@ fn another_framework_version_warns() {
     let plan = app.plan(NOTE);
     assert_eq!(codes(&plan.warnings), ["unsupported_version"]);
     assert_eq!(plan.manifest.laravel_rust.as_deref(), Some("0.3.0"));
+}
+
+#[test]
+fn the_lock_file_of_the_workspace_is_read() {
+    let app = App::new();
+    let blog = app.0.path().join("apps/blog");
+    for path in files(&Path::new(FIXTURES).join("skeleton")) {
+        app.write(&format!("apps/blog/{path}"), &fixture(&format!("skeleton/{path}")));
+    }
+    assert_eq!(detect(&blog).unwrap().as_deref(), Some("0.2.0"));
+    app.write(
+        "apps/blog/Cargo.lock",
+        "[[package]]\nname = \"laravel-rust\"\nversion = \"0.3.1\"\n",
+    );
+    assert_eq!(detect(&blog).unwrap().as_deref(), Some("0.3.1"));
+}
+
+#[test]
+fn a_run_that_cannot_write_changes_nothing() {
+    let app = App::new();
+    app.write("tests", "a file in place of the folder\n");
+    let before = app.contents();
+    let run = app.generate(SMALL, false).and_then(|plan| plan.apply(app.0.path()));
+    let error = run.unwrap_err();
+    assert!(error.to_string().starts_with("tests/posts.rs: "), "{error}");
+    assert_eq!(app.contents(), before);
+
+    app.remove("tests");
+    assert_eq!(app.run(LARGE).warnings, []);
+}
+
+#[test]
+fn a_run_stopped_half_way_does_not_blame_the_developer() {
+    let app = App::new();
+    app.run(SMALL);
+    let mut plan = app.plan(LARGE);
+    let mut obstacle = change(&plan, "src/models/tag.rs").clone();
+    obstacle.path += "/obstacle";
+    plan.changes.push(obstacle);
+    app.remove("src/models/tag.rs");
+    let error = plan.apply(app.0.path()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .ends_with(" files were written, run the command again"),
+        "{error}"
+    );
+    assert!(app.read("src/models/post.rs").contains("pub body: String"));
+
+    let plan = app.run(SMALL);
+    assert_eq!(codes(&plan.warnings), ["migration_changed", "migration_changed"]);
+    assert!(!app.read("src/models/post.rs").contains("pub body: String"));
+    assert_eq!(writes(&app.run(SMALL)), [""; 0]);
 }

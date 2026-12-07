@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+use crate::manifest::MANIFEST_PATH;
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Warning {
     pub code: String,
@@ -67,6 +69,25 @@ pub enum GeneratorError {
     Io { path: String, source: std::io::Error },
     #[error("template error: {0}")]
     Template(#[from] minijinja::Error),
+    #[error("{path}: {source}, {} written, run the command again", files(.written))]
+    HalfWritten {
+        path: String,
+        source: std::io::Error,
+        written: usize,
+    },
+    #[error("{error}. {}", not_in_schema(.entity))]
+    NotInSchema { entity: String, error: Box<GeneratorError> },
+}
+
+pub(crate) fn not_in_schema(entity: &str) -> String {
+    format!("{entity} is recorded in {MANIFEST_PATH} and missing from this schema, its relations still apply")
+}
+
+fn files(count: &usize) -> String {
+    match count {
+        1 => "1 file was".to_string(),
+        _ => format!("{count} files were"),
+    }
 }
 
 impl GeneratorError {
@@ -92,8 +113,9 @@ impl GeneratorError {
             Self::NotALaravelRustApp(_) => "not_a_laravel_rust_app",
             Self::UntrackedFile(_) => "untracked_file",
             Self::InvalidManifest(_) => "invalid_manifest",
-            Self::Io { .. } => "io_error",
+            Self::Io { .. } | Self::HalfWritten { .. } => "io_error",
             Self::Template(_) => "template_error",
+            Self::NotInSchema { error, .. } => error.code(),
         }
     }
 }

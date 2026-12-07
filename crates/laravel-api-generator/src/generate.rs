@@ -1,8 +1,10 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use chrono::NaiveDateTime;
 
-use crate::graph::{Graph, resolve};
+use crate::error::not_in_schema;
+use crate::graph::{Graph, USER, resolve};
 use crate::manifest::{Manifest, hash};
 use crate::migrations::Migrations;
 use crate::naming::names;
@@ -21,6 +23,7 @@ const SEEDERS: &str = "database/seeders/mod.rs";
 pub struct GenerateRequest {
     pub entities: Vec<Entity>,
     pub warnings: Vec<Warning>,
+    pub whole_schema: bool,
     pub force: bool,
     pub stamp: NaiveDateTime,
 }
@@ -38,7 +41,9 @@ pub fn detect(root: &Path) -> Result<Option<String>, GeneratorError> {
     if !cargo.lines().any(is_dependency) {
         return Err(not_an_app());
     }
-    let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap_or_default();
+    let mut locks = root.ancestors().map(|folder| folder.join("Cargo.lock"));
+    let lock = locks.find_map(|lock| std::fs::read_to_string(lock).ok());
+    let lock = lock.unwrap_or_default();
     let mut lines = lock.lines().skip_while(|line| *line != r#"name = "laravel-rust""#);
     let version = lines.nth(1).and_then(|line| line.strip_prefix("version = "));
     Ok(version.map(|version| version.trim_matches('"').to_string()))
@@ -47,12 +52,18 @@ pub fn detect(root: &Path) -> Result<Option<String>, GeneratorError> {
 pub fn generate(root: &Path, request: GenerateRequest) -> Result<Plan, GeneratorError> {
     let version = detect(root)?;
     let mut manifest = Manifest::load(root)?;
+    let mut previous = manifest.clone();
     let before = resolve(manifest.entities.values().cloned().collect()).ok();
     let targets: Vec<String> = request.entities.iter().map(|entity| entity.name.clone()).collect();
     for entity in request.entities {
         manifest.entities.insert(entity.name.clone(), entity);
     }
-    let graph = resolve(manifest.entities.values().cloned().collect())?;
+    let entities: Vec<Entity> = manifest.entities.values().cloned().collect();
+    let outside: Vec<&Entity> = entities
+        .iter()
+        .filter(|entity| request.whole_schema && !targets.contains(&entity.name))
+        .collect();
+    let graph = resolve(entities.clone()).map_err(|error| explain(error, &entities, &outside))?;
     let output = render(&graph, root)?;
 
     let mut warnings = request.warnings;
@@ -72,6 +83,17 @@ pub fn generate(root: &Path, request: GenerateRequest) -> Result<Plan, Generator
             .filter(concerns_run)
             .cloned(),
     );
+    for entity in outside {
+        let related = |name: &&String| {
+            let mut relations = entity.relations.iter();
+            *name != USER && relations.any(|relation| relation.target() == *name)
+        };
+        let related: Vec<&str> = targets.iter().filter(related).map(String::as_str).collect();
+        if !related.is_empty() {
+            let message = format!("{} to {}", not_in_schema(&entity.name), related.join(", "));
+            warnings.push(Warning::new("entity_not_in_schema", message));
+        }
+    }
 
     let mut workspace = Workspace::new(root);
     let migrations = Migrations::read(&workspace)?;
@@ -80,8 +102,11 @@ pub fn generate(root: &Path, request: GenerateRequest) -> Result<Plan, Generator
     warnings.extend(migrations.check_order(&tables, &paths));
     for (table, path) in &paths {
         manifest.follow_migration(table, path);
+        previous.follow_migration(table, path);
     }
+    warnings.extend(migrations.unused(&manifest, &paths));
 
+    let mut advised = BTreeSet::new();
     let mut changes = Vec::new();
     for file in output.files {
         let path = file
@@ -90,37 +115,49 @@ pub fn generate(root: &Path, request: GenerateRequest) -> Result<Plan, Generator
             .map_or(file.path, |table| paths[&table.name].clone());
         let entity = &file.owners[0];
         let targeted = file.owners.iter().any(|owner| targets.contains(owner));
+        let force = targeted && request.force;
         let disk = workspace.disk(&path)?;
         let action = classify(disk.as_deref(), &file.content);
         let known = manifest.files.get(&path).map(|tracked| tracked.hash.as_str());
+        let is_new = known != Some(hash(&file.content).as_str());
         let kept = match (&disk, known) {
-            (None, Some(_)) if !targeted => continue,
-            (Some(current), known) if action == Action::Update && !(targeted && request.force) => match known {
-                Some(known) if known == hash(current) => false,
-                Some(known) if !targeted && known == hash(&file.content) => continue,
-                Some(_) => true,
-                None if targeted => return Err(GeneratorError::UntrackedFile(path)),
-                None => continue,
-            },
-            _ => false,
+            _ if action == Action::Unchanged => false,
+            (Some(current), Some(known)) if force || known == hash(current) => false,
+            (Some(_), Some(_)) if !targeted && !is_new => continue,
+            (Some(_), Some(_)) => true,
+            (None, Some(_)) | (Some(_), None) if !targeted => continue,
+            _ => {
+                if let Some(table) = &file.table
+                    && let Some(existing) = migrations.creator_of(&table.name)
+                {
+                    return Err(GeneratorError::TableExists {
+                        entity: entity.clone(),
+                        table: table.name.clone(),
+                        path: existing.to_string(),
+                    });
+                }
+                if disk.is_some() && !force {
+                    return Err(GeneratorError::UntrackedFile(path));
+                }
+                false
+            }
         };
         if kept {
-            let message = format!("{path} was edited by hand and kept, 'cargo fullapi {entity} --force' replaces it");
+            let mut message = format!("{path} was edited by hand and kept");
+            if is_new {
+                message += ", so it misses the new version";
+            }
+            if advised.insert(entity.clone()) {
+                message += &format!(
+                    ". 'cargo fullapi {entity} --force' replaces the files of {entity} and loses your edits, \
+                     policies included. 'cargo fullapi {entity} --force --dry-run --json' shows the new content first"
+                );
+            }
             warnings.push(Warning::new("modified_file_kept", message));
-        } else if let Some(table) = &file.table {
-            let table = &table.name;
-            if action == Action::Update {
-                let message =
-                    format!("{path} changed, if it already ran, 'laravel migrate:fresh' applies it and drops all data");
-                warnings.push(Warning::new("migration_changed", message));
-            }
-            if let Some(existing) = migrations.creator_of(table).filter(|_| action == Action::Create) {
-                return Err(GeneratorError::TableExists {
-                    entity: entity.clone(),
-                    table: table.clone(),
-                    path: existing.to_string(),
-                });
-            }
+        } else if file.table.is_some() && action == Action::Update {
+            let message =
+                format!("{path} changed, if it already ran, 'laravel migrate:fresh' applies it and drops all data");
+            warnings.push(Warning::new("migration_changed", message));
         }
         manifest.record(&path, entity, file.kind, &file.content);
         if !kept {
@@ -150,8 +187,25 @@ pub fn generate(root: &Path, request: GenerateRequest) -> Result<Plan, Generator
     Ok(Plan {
         changes,
         warnings: shared.warnings,
+        previous,
         manifest,
     })
+}
+
+fn explain(error: GeneratorError, entities: &[Entity], outside: &[&Entity]) -> GeneratorError {
+    let message = error.to_string();
+    let takes_part = |suspect: &&&Entity| {
+        let others = entities.iter().filter(|entity| entity.name != suspect.name);
+        let without = resolve(others.cloned().collect()).err();
+        without.is_none_or(|error| error.to_string() != message)
+    };
+    match outside.iter().find(takes_part) {
+        Some(entity) => GeneratorError::NotInSchema {
+            entity: entity.name.clone(),
+            error: Box::new(error),
+        },
+        None => error,
+    }
 }
 
 struct Shared<'a> {
@@ -212,7 +266,9 @@ impl Shared<'_> {
             Patch::Missing(instruction) => instruction,
         };
         let warning = Warning::new("anchor_not_found", format!("{path}: {instruction}"));
-        self.warnings.push(warning);
+        if !self.warnings.contains(&warning) {
+            self.warnings.push(warning);
+        }
         Ok(())
     }
 
