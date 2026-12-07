@@ -127,14 +127,11 @@ async fn a_missing_image_is_not_found(app: Application) {
 async fn a_new_image_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload().await?;
 
-    app.post("/api/images").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "url": payload["url"],
-        "imageable_type": payload["imageable_type"],
-        "imageable_id": payload["imageable_id"],
-    });
-    app.assert_database_has("images", stored).await;
+    let created = app.post("/api/images").json(&payload).await.assert_created().json();
+    app.get(format!("/api/images/{}", created["id"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -210,15 +207,17 @@ async fn the_imageable_is_changed_then_emptied(app: Application) -> laravel::Res
 #[laravel::test]
 async fn an_existing_image_is_updated(app: Application) -> laravel::Result<()> {
     let image = Image::factory().create().await?;
+    let changes = json!({ "url": "https://example.com/changed" });
 
     app.patch(format!("/api/images/{}", image.id))
-        .json(json!({ "url": "https://example.com/changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("url", "https://example.com/changed");
-
-    app.assert_database_has("images", json!({ "url": "https://example.com/changed" }))
-        .await;
+        .assert_json(&changes);
+    app.get(format!("/api/images/{}", image.id))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

@@ -127,14 +127,11 @@ async fn a_missing_profile_is_not_found(app: Application) {
 async fn a_new_profile_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload().await?;
 
-    app.post("/api/profiles").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "author_id": payload["author_id"],
-        "bio": payload["bio"],
-        "website": payload["website"],
-    });
-    app.assert_database_has("profiles", stored).await;
+    let created = app.post("/api/profiles").json(&payload).await.assert_created().json();
+    app.get(format!("/api/profiles/{}", created["id"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -165,14 +162,17 @@ async fn an_unknown_parent_is_rejected(app: Application) -> laravel::Result<()> 
 #[laravel::test]
 async fn an_existing_profile_is_updated(app: Application) -> laravel::Result<()> {
     let profile = Profile::factory().create().await?;
+    let changes = json!({ "bio": "Changed" });
 
     app.patch(format!("/api/profiles/{}", profile.id))
-        .json(json!({ "bio": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("bio", "Changed");
-
-    app.assert_database_has("profiles", json!({ "bio": "Changed" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/profiles/{}", profile.id))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

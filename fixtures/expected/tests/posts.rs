@@ -133,17 +133,11 @@ async fn a_missing_post_is_not_found(app: Application) {
 async fn a_new_post_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload().await?;
 
-    app.post("/api/posts").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "category_id": payload["category_id"],
-        "title": payload["title"],
-        "content": payload["content"],
-        "status": payload["status"],
-        "views": payload["views"],
-        "featured": payload["featured"],
-    });
-    app.assert_database_has("posts", stored).await;
+    let created = app.post("/api/posts").json(&payload).await.assert_created().json();
+    app.get(format!("/api/posts/{}", created["id"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -191,11 +185,10 @@ async fn tags_are_synced(app: Application) -> laravel::Result<()> {
     let mut payload = valid_payload().await?;
     payload["tag_ids"] = json!([related[0].id, related[1].id]);
 
-    app.post("/api/posts").json(&payload).await.assert_created();
+    let created = app.post("/api/posts").json(&payload).await.assert_created().json();
     app.assert_database_count("post_tag", 2).await;
 
-    let post = Post::query().first_or_fail().await?;
-    app.patch(format!("/api/posts/{}", post.id))
+    app.patch(format!("/api/posts/{}", created["id"]))
         .json(json!({ "tag_ids": [related[0].id] }))
         .await
         .assert_ok();
@@ -209,14 +202,17 @@ async fn tags_are_synced(app: Application) -> laravel::Result<()> {
 #[laravel::test]
 async fn an_existing_post_is_updated(app: Application) -> laravel::Result<()> {
     let post = Post::factory().create().await?;
+    let changes = json!({ "title": "Changed" });
 
     app.patch(format!("/api/posts/{}", post.id))
-        .json(json!({ "title": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("title", "Changed");
-
-    app.assert_database_has("posts", json!({ "title": "Changed" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/posts/{}", post.id))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

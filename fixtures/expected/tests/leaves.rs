@@ -123,12 +123,11 @@ async fn a_missing_leave_is_not_found(app: Application) {
 async fn a_new_leave_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload();
 
-    app.post("/api/leaves").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "reason": payload["reason"],
-    });
-    app.assert_database_has("leaves", stored).await;
+    let created = app.post("/api/leaves").json(&payload).await.assert_created().json();
+    app.get(format!("/api/leaves/{}", created["id"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -145,14 +144,17 @@ async fn missing_fields_are_rejected(app: Application) {
 #[laravel::test]
 async fn an_existing_leave_is_updated(app: Application) -> laravel::Result<()> {
     let leave = Leave::factory().create().await?;
+    let changes = json!({ "reason": "training" });
 
     app.patch(format!("/api/leaves/{}", leave.id))
-        .json(json!({ "reason": "training" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("reason", "training");
-
-    app.assert_database_has("leaves", json!({ "reason": "training" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/leaves/{}", leave.id))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

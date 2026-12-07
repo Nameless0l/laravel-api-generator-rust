@@ -48,3 +48,42 @@ entities:
       size: decimal nullable
     relations:
       holder: morphTo
+
+  Company:
+    fields:
+      name: string
+    relations:
+      partners: belongsToMany Contact
+
+  Contact:
+    fields:
+      name: string
+    relations:
+      company: belongsTo Company
+
+  Visit:
+    fields:
+      uuid: uuid primary
+    relations:
+      company: belongsTo Company
+      contact: belongsTo Contact
+
+  Booking:
+    fields:
+      starts_on: date
+      ends_on: date
+
+  Setting:
+    fields:
+      data: json nullable
+
+  Reading:
+    fields:
+      rank: integer nullable
+      total: bigint nullable
+      trend: float nullable
+      token: uuid nullable
+      ratio: float default=3.14
+      price: { type: decimal, unique: true, rules: 'min:0|max:5' }
+      taken_on: date unique
+      taken_at: time unique

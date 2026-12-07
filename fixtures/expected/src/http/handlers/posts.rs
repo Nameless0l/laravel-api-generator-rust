@@ -47,6 +47,7 @@ pub struct StorePost {
     #[validate(between(-999999.99, 999999.99))]
     pub price: Option<Decimal>,
     pub published_on: Option<Date>,
+    #[validate(min_items(0))]
     pub meta: Option<serde_json::Value>,
     pub featured: Sometimes<bool>,
     #[fill(skip)]
@@ -68,6 +69,7 @@ pub struct UpdatePost {
     #[validate(between(-999999.99, 999999.99))]
     pub price: Sometimes<Option<Decimal>>,
     pub published_on: Sometimes<Option<Date>>,
+    #[validate(min_items(0))]
     pub meta: Sometimes<Option<serde_json::Value>>,
     pub featured: Sometimes<bool>,
     #[fill(skip)]

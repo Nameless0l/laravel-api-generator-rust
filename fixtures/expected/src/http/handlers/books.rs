@@ -55,7 +55,7 @@ pub struct StoreBook {
     pub printed_at: Timestamp,
     #[validate(required, unique(Book::barcode))]
     pub barcode: Uuid,
-    #[validate(required)]
+    #[validate(required, min_items(0))]
     pub details: serde_json::Value,
     #[fill(skip)]
     #[validate(bail, max_items(100), each(exists(Genre::code)))]
@@ -84,7 +84,7 @@ pub struct UpdateBook {
     pub printed_at: Sometimes<Timestamp>,
     #[validate(required, unique(Book::barcode, ignore = route("book")))]
     pub barcode: Sometimes<Uuid>,
-    #[validate(required)]
+    #[validate(required, min_items(0))]
     pub details: Sometimes<serde_json::Value>,
     #[fill(skip)]
     #[validate(bail, max_items(100), each(exists(Genre::code)))]

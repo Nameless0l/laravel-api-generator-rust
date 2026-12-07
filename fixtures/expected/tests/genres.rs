@@ -123,12 +123,11 @@ async fn a_missing_genre_is_not_found(app: Application) {
 async fn a_new_genre_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload();
 
-    app.post("/api/genres").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "label": payload["label"],
-    });
-    app.assert_database_has("genres", stored).await;
+    let created = app.post("/api/genres").json(&payload).await.assert_created().json();
+    app.get(format!("/api/genres/{}", created["code"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -182,11 +181,10 @@ async fn books_are_synced(app: Application) -> laravel::Result<()> {
     let mut payload = valid_payload();
     payload["book_ids"] = json!([related[0].isbn, related[1].isbn]);
 
-    app.post("/api/genres").json(&payload).await.assert_created();
+    let created = app.post("/api/genres").json(&payload).await.assert_created().json();
     app.assert_database_count("book_genre", 2).await;
 
-    let genre = Genre::query().first_or_fail().await?;
-    app.patch(format!("/api/genres/{}", genre.code))
+    app.patch(format!("/api/genres/{}", created["code"]))
         .json(json!({ "book_ids": [related[0].isbn] }))
         .await
         .assert_ok();
@@ -200,14 +198,17 @@ async fn books_are_synced(app: Application) -> laravel::Result<()> {
 #[laravel::test]
 async fn an_existing_genre_is_updated(app: Application) -> laravel::Result<()> {
     let genre = Genre::factory().create().await?;
+    let changes = json!({ "label": "Changed" });
 
     app.patch(format!("/api/genres/{}", genre.code))
-        .json(json!({ "label": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("label", "Changed");
-
-    app.assert_database_has("genres", json!({ "label": "Changed" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/genres/{}", genre.code))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

@@ -2,10 +2,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::graph::{Graph, KeyType, Link, Morph, USER};
+use crate::graph::{Graph, KeyType, Link, Morph, USER, ids_field};
 use crate::naming::{self, Names, enum_name, names, rust_ident, variant_name};
 use crate::rules::{has_rule, rules};
-use crate::samples::sample;
+use crate::samples::{is_shown_as_sent, sample};
 use crate::{Entity, Field, FieldType, Relation, RelationKind, Warning, mapping};
 
 const FRAMEWORK_TYPES: [(&str, &str); 7] = [
@@ -56,6 +56,7 @@ struct KeyView {
     name: String,
     ident: String,
     is_text: bool,
+    is_quoted: bool,
     missing: &'static str,
 }
 
@@ -117,7 +118,7 @@ struct Check {
 struct Tests {
     parents: Vec<Entry>,
     payload: Option<Vec<Entry>>,
-    stored: Vec<String>,
+    shown: Option<Vec<String>>,
     required: Vec<String>,
     unknown_parent: Option<Entry>,
     choice: Option<String>,
@@ -125,6 +126,7 @@ struct Tests {
     keeps_unique: bool,
     update: Option<Entry>,
     start: Option<Entry>,
+    new_parent: Option<String>,
     invalid_update: Option<Entry>,
 }
 
@@ -151,6 +153,7 @@ struct Column {
     update: Option<Vec<String>>,
     in_payload: bool,
     sample: Option<String>,
+    is_shown_as_sent: bool,
     changed: Option<String>,
     start: Option<String>,
 }
@@ -170,6 +173,7 @@ impl Column {
             name: name.to_string(),
             ident: rust_ident(name),
             ty: ty.into(),
+            is_shown_as_sent: true,
             ..Self::default()
         }
     }
@@ -420,6 +424,7 @@ pub fn view(graph: &Graph, entity: &Entity, warnings: &mut Vec<Warning>) -> View
             name: key.name.clone(),
             ident: rust_ident(&key.name),
             is_text: key.ty == KeyType::Text,
+            is_quoted: matches!(key.ty, KeyType::Uuid | KeyType::Text),
             missing: missing(key.ty),
         },
         names,
@@ -552,7 +557,8 @@ fn columns(graph: &Graph, entity: &Entity, warnings: &mut Vec<Warning>) -> Vec<C
         if !field.primary {
             let choice = enum_name(model, &field.name);
             let sample = payload_sample(field);
-            let changed = changed_sample(field);
+            let shown = |sample: &String| is_shown_as_sent(field, sample);
+            let changed = changed_sample(field).filter(shown);
             columns.push(Column {
                 nullable: field.nullable,
                 default: field.default.is_some(),
@@ -560,6 +566,7 @@ fn columns(graph: &Graph, entity: &Entity, warnings: &mut Vec<Warning>) -> Vec<C
                 store: Some(rules.store),
                 update: Some(rules.update),
                 in_payload: field.is_required() || sample.is_some(),
+                is_shown_as_sent: sample.as_ref().is_some_and(shown),
                 sample,
                 start: changed
                     .as_ref()
@@ -673,8 +680,13 @@ fn checks(graph: &Graph, entity: &Entity) -> Vec<Check> {
 }
 
 fn is_default(field: &Field, sample: &str) -> bool {
-    let default = field.default.as_ref();
-    default.is_some_and(|default| mapping::default_literal(field, default) == sample)
+    let Some(default) = &field.default else { return false };
+    match field.ty {
+        FieldType::Float | FieldType::Decimal => {
+            sample.trim_matches('"').parse::<f64>().ok() == default.parse::<f64>().ok()
+        }
+        _ => mapping::default_literal(field, default) == sample,
+    }
 }
 
 fn payload_sample(field: &Field) -> Option<String> {
@@ -801,7 +813,7 @@ fn relation_field(graph: &Graph, entity: &Entity, relation: &Relation) -> Member
 fn syncs(graph: &Graph, entity: &Entity) -> Vec<Sync> {
     let sync = |relation: &Relation| Sync {
         relation: rust_ident(&relation.name),
-        field: graph.ids_field(entity, relation),
+        field: ids_field(relation),
         model: relation.target().to_string(),
         key: rust_ident(&graph.key(relation.target()).name),
         table: relation.pivot_table.clone().unwrap_or_default(),
@@ -862,10 +874,13 @@ fn tests(graph: &Graph, entity: &Entity, columns: &[Column], warnings: &mut Vec<
         let mut editable = columns.iter().filter(|column| column.changed.is_some());
         editable.find(|column| shapes.contains(&column.shape()))
     };
-    let updated = changed([Shape::Text, Shape::Integer]).or_else(|| changed([Shape::Choice, Shape::Flag]));
+    let updated = changed([Shape::Text, Shape::Integer])
+        .or_else(|| changed([Shape::Choice, Shape::Flag]))
+        .or_else(|| changed([Shape::Json, Shape::Other]));
 
     let sent: Vec<&Column> = columns.iter().filter(|column| column.in_payload).collect();
     let unknown: Vec<&Column> = sent.iter().copied().filter(|column| column.sample.is_none()).collect();
+    let shown: Vec<&Column> = sent.iter().copied().filter(|column| column.is_shown_as_sent).collect();
     let mut payload = Vec::new();
     for column in &sent {
         let Some(sample) = &column.sample else { continue };
@@ -898,10 +913,12 @@ fn tests(graph: &Graph, entity: &Entity, columns: &[Column], warnings: &mut Vec<
         Some(Entry::new(relation_ident(relation), parent))
     }));
 
+    let required_parent = || parents.iter().find(|parent| parent.link == Link::Required);
+
     Tests {
         parents: created,
+        shown: (shown.len() < payload.len()).then(|| names_of(shown)),
         payload: unknown.is_empty().then_some(payload),
-        stored: names_of(sent.into_iter().filter(|column| is_comparable(column)).collect()),
         required: names_of(columns.iter().filter(|column| column.required).collect()),
         unknown_parent: parents
             .first()
@@ -914,6 +931,9 @@ fn tests(graph: &Graph, entity: &Entity, columns: &[Column], warnings: &mut Vec<
         unique: names_of(unique),
         update: updated.and_then(|column| Some(Entry::new(&column.name, column.changed.as_ref()?))),
         start: updated.and_then(|column| Some(Entry::new(&column.ident, column.start.as_ref()?))),
+        new_parent: required_parent()
+            .filter(|_| updated.is_none() && unknown.is_empty())
+            .map(|parent| parent.column.clone()),
         invalid_update: columns
             .iter()
             .filter(|column| column.update.is_some())
@@ -921,14 +941,10 @@ fn tests(graph: &Graph, entity: &Entity, columns: &[Column], warnings: &mut Vec<
                 let value = match column.shape() {
                     _ if column.required => "null",
                     Shape::Choice => r#""not-a-choice""#,
-                    Shape::Integer | Shape::Flag | Shape::Other => r#""invalid""#,
-                    Shape::Text | Shape::Morph | Shape::Json => return None,
+                    Shape::Integer | Shape::Flag | Shape::Json | Shape::Other => r#""invalid""#,
+                    Shape::Text | Shape::Morph => return None,
                 };
                 Some(Entry::new(&column.name, value))
             }),
     }
-}
-
-fn is_comparable(column: &Column) -> bool {
-    !matches!(column.shape(), Shape::Json | Shape::Other)
 }

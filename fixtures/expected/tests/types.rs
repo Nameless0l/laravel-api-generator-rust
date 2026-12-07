@@ -123,12 +123,11 @@ async fn a_missing_type_is_not_found(app: Application) {
 async fn a_new_type_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload();
 
-    app.post("/api/types").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "query": payload["query"],
-    });
-    app.assert_database_has("types", stored).await;
+    let created = app.post("/api/types").json(&payload).await.assert_created().json();
+    app.get(format!("/api/types/{}", created["number"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -136,14 +135,17 @@ async fn a_new_type_is_created(app: Application) -> laravel::Result<()> {
 #[laravel::test]
 async fn an_existing_type_is_updated(app: Application) -> laravel::Result<()> {
     let type_ = Type::factory().create().await?;
+    let changes = json!({ "query": "Changed" });
 
     app.patch(format!("/api/types/{}", type_.number))
-        .json(json!({ "query": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("query", "Changed");
-
-    app.assert_database_has("types", json!({ "query": "Changed" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/types/{}", type_.number))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

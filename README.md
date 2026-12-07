@@ -104,6 +104,8 @@ Add `nullable`, `unique`, `primary` or `default=value` after the type. The mappi
 
 A `string` holds 255 characters and a `decimal` 8 digits, 2 of them after the point. Larger values are refused with a `422`. A larger `max` widens the column: `{ type: decimal, rules: 'min:0|max:100000000' }`. Past 1000 characters a `string` becomes a text, and past 32 bits an `integer` becomes a `bigint`. MySQL cannot index long texts, so a `unique` string stops at 768 characters and a `primary` one at 255.
 
+A `date` is sent as `2026-01-31`, a `time` as `09:30:00` and a `datetime` with its offset, `2026-01-31T09:30:00Z`. A `json` field takes an object or a list.
+
 ## Relations
 
 `belongsTo`, `hasOne`, `hasMany` and `belongsToMany`: write one side, the generator adds the other. `morphTo`, `morphOne` and `morphMany`: write both sides, like `comments` and `commentable` above. A relation points to an entity of the schema, to one generated earlier, or to `User`.
@@ -114,7 +116,7 @@ A `belongsTo` is required, and its rows are deleted with the parent. Declare its
 
 `foreignKey` and `pivotTable` rename what the generator would pick: `{ type: belongsTo, model: User, foreignKey: reader_id }`.
 
-A many-to-many relation adds a list of ids to the store and update inputs, `tag_ids` for `tags`, and keeps the pivot table in sync, in the transaction that writes the row.
+A many-to-many relation adds a list of ids to the store and update inputs, named after the relation: `tag_ids` for `tags`, `member_ids` for `members: belongsToMany User`. It holds 100 ids at most. The pivot table follows the list, in the transaction that writes the row.
 
 ## Query string
 

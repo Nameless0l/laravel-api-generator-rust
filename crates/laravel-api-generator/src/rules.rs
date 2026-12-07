@@ -182,6 +182,7 @@ fn bounds(field: &Field) -> Vec<String> {
             let literal = |value: f64| real_literal(field, value);
             between(low.map(literal), high.map(literal), low <= high)
         }
+        FieldType::Json => [Some("min_items(0)".to_string()), None],
         _ => [None, None],
     };
     rules.into_iter().flatten().collect()
@@ -568,7 +569,7 @@ mod tests {
         assert_eq!(store("date", "after_or_equal:today"), "required, today_or_after");
         assert_eq!(store("date", "date_format:Y-m-d"), "required");
         assert_eq!(store("boolean", "accepted"), "required, accepted");
-        assert_eq!(store("json", "array"), "required");
+        assert_eq!(store("json", "array"), "required, min_items(0)");
         assert_eq!(store("enum(a,b)", "in:a,b"), "required");
     }
 

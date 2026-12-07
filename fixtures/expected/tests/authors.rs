@@ -125,13 +125,11 @@ async fn a_missing_author_is_not_found(app: Application) {
 async fn a_new_author_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload();
 
-    app.post("/api/authors").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "fullName": payload["fullName"],
-        "email": payload["email"],
-    });
-    app.assert_database_has("authors", stored).await;
+    let created = app.post("/api/authors").json(&payload).await.assert_created().json();
+    app.get(format!("/api/authors/{}", created["id"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -182,15 +180,17 @@ async fn a_duplicate_value_is_rejected(app: Application) -> laravel::Result<()> 
 #[laravel::test]
 async fn an_existing_author_is_updated(app: Application) -> laravel::Result<()> {
     let author = Author::factory().create().await?;
+    let changes = json!({ "fullName": "Changed" });
 
     app.patch(format!("/api/authors/{}", author.id))
-        .json(json!({ "fullName": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("fullName", "Changed");
-
-    app.assert_database_has("authors", json!({ "fullName": "Changed" }))
-        .await;
+        .assert_json(&changes);
+    app.get(format!("/api/authors/{}", author.id))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

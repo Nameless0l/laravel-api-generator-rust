@@ -120,13 +120,12 @@ async fn a_missing_country_is_not_found(app: Application) {
 async fn a_new_country_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload();
 
-    app.post("/api/countries").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "code": payload["code"],
-        "name": payload["name"],
-    });
-    app.assert_database_has("countries", stored).await;
+    let created = app.post("/api/countries").json(&payload).await.assert_created().json();
+    let key = created["code"].as_str().unwrap_or_default();
+    app.get(format!("/api/countries/{key}"))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -157,14 +156,17 @@ async fn a_duplicate_value_is_rejected(app: Application) -> laravel::Result<()> 
 #[laravel::test]
 async fn an_existing_country_is_updated(app: Application) -> laravel::Result<()> {
     let country = Country::factory().create().await?;
+    let changes = json!({ "name": "Changed" });
 
     app.patch(format!("/api/countries/{}", country.code))
-        .json(json!({ "name": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("name", "Changed");
-
-    app.assert_database_has("countries", json!({ "name": "Changed" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/countries/{}", country.code))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

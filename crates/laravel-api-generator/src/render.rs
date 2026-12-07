@@ -161,6 +161,17 @@ mod tests {
             file.content
         );
 
+        for part in file.content.split("#[") {
+            let code = part
+                .strip_prefix("validate(")
+                .map_or(part, |rule| rule.split_once(")]").unwrap().1);
+            let bare = words(code).into_iter().filter_map(|word| word.parse::<i64>().ok());
+            assert!(
+                bare.max() <= Some(i32::MAX.into()),
+                "{name} has an integer above 32 bits"
+            );
+        }
+
         let statements = file.content.split_inclusive(';');
         let uses: Vec<&str> = statements
             .take_while(|part| part.trim_start().starts_with("use "))
@@ -205,6 +216,7 @@ entities:
   Plan: { fields: { code: string primary } }
   Mark: { fields: { plan_code: string }, relations: { plan: belongsTo Plan } }
   Switch: { fields: { type: boolean, seen_on: date }, relations: { owner: belongsTo User } }
+  Disk: { fields: { quota: bigint default=5368709120, serial: { type: integer, rules: 'digits:13' } } }
   Event:
     fields: { self: date unique, match: json, opens: time nullable, kind: 'enum(self,2nd) nullable' }
     relations: { plan: belongsTo Plan, related: belongsToMany Related, about: morphTo }
@@ -213,10 +225,43 @@ entities:
         );
         let mut models: BTreeSet<String> = graph.entities.iter().flat_map(|entity| graph.exports(entity)).collect();
         models.insert(USER.to_string());
-        assert_eq!(output.files.len(), 5 * 5 + 1);
+        assert_eq!(output.files.len(), 6 * 5 + 1);
         for file in &output.files {
             check(file, &models);
         }
+    }
+
+    #[test]
+    fn tests_read_back_what_they_send() {
+        let (_, output) = resolved(
+            "
+entities:
+  Team: { fields: { name: string } }
+  Price: { fields: { amount: decimal } }
+  Setting: { fields: { data: json } }
+  Game: { fields: { uuid: uuid primary }, relations: { home: belongsTo Team, away: belongsTo Team } }
+  Account:
+    fields: { secret: { type: string, rules: confirmed }, step: { type: decimal, rules: 'multiple_of:0.5' } }
+",
+        );
+        let tests = |table: &str| {
+            let path = format!("tests/{table}.rs");
+            &output.files.iter().find(|file| file.path == path).unwrap().content
+        };
+        for (table, changes) in [
+            ("teams", r#"json!({ "name": "Changed" })"#),
+            ("prices", r#"json!({ "amount": "12.34" })"#),
+            ("settings", r#"json!({ "data": { "key": "changed" } })"#),
+            ("games", r#"json!({ "home_id": payload["home_id"] })"#),
+        ] {
+            let changes = format!("let changes = {changes};");
+            assert!(tests(table).contains(&changes), "{}", tests(table));
+            assert!(tests(table).contains(".assert_json(&payload);"), "{}", tests(table));
+        }
+        let accounts = tests("accounts");
+        assert!(accounts.contains(r#""secret": payload["secret"],"#), "{accounts}");
+        assert!(!accounts.contains(r#"payload["step"]"#), "{accounts}");
+        assert!(accounts.contains("let changes = json!({});"), "{accounts}");
     }
 
     #[test]

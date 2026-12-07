@@ -130,15 +130,11 @@ async fn a_missing_note_is_not_found(app: Application) {
 async fn a_new_note_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload().await?;
 
-    app.post("/api/notes").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "body": payload["body"],
-        "subject_type": payload["subject_type"],
-        "source_type": payload["source_type"],
-        "source_id": payload["source_id"],
-    });
-    app.assert_database_has("notes", stored).await;
+    let created = app.post("/api/notes").json(&payload).await.assert_created().json();
+    app.get(format!("/api/notes/{}", created["id"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -273,14 +269,17 @@ async fn the_source_is_changed_then_emptied(app: Application) -> laravel::Result
 #[laravel::test]
 async fn an_existing_note_is_updated(app: Application) -> laravel::Result<()> {
     let note = Note::factory().create().await?;
+    let changes = json!({ "body": "Changed" });
 
     app.patch(format!("/api/notes/{}", note.id))
-        .json(json!({ "body": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("body", "Changed");
-
-    app.assert_database_has("notes", json!({ "body": "Changed" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/notes/{}", note.id))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

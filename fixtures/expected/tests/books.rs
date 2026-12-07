@@ -130,16 +130,12 @@ async fn a_missing_book_is_not_found(app: Application) {
 async fn a_new_book_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload().await?;
 
-    app.post("/api/books").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "isbn": payload["isbn"],
-        "author_id": payload["author_id"],
-        "title": payload["title"],
-        "pages": payload["pages"],
-        "lent": payload["lent"],
-    });
-    app.assert_database_has("books", stored).await;
+    let created = app.post("/api/books").json(&payload).await.assert_created().json();
+    let key = created["isbn"].as_str().unwrap_or_default();
+    app.get(format!("/api/books/{key}"))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -204,11 +200,11 @@ async fn genres_are_synced(app: Application) -> laravel::Result<()> {
     let mut payload = valid_payload().await?;
     payload["genre_ids"] = json!([related[0].code, related[1].code]);
 
-    app.post("/api/books").json(&payload).await.assert_created();
+    let created = app.post("/api/books").json(&payload).await.assert_created().json();
     app.assert_database_count("book_genre", 2).await;
 
-    let book = Book::query().first_or_fail().await?;
-    app.patch(format!("/api/books/{}", book.isbn))
+    let key = created["isbn"].as_str().unwrap_or_default();
+    app.patch(format!("/api/books/{key}"))
         .json(json!({ "genre_ids": [related[0].code] }))
         .await
         .assert_ok();
@@ -225,11 +221,11 @@ async fn side_genres_are_synced(app: Application) -> laravel::Result<()> {
     let mut payload = valid_payload().await?;
     payload["side_genre_ids"] = json!([related[0].code, related[1].code]);
 
-    app.post("/api/books").json(&payload).await.assert_created();
+    let created = app.post("/api/books").json(&payload).await.assert_created().json();
     app.assert_database_count("book_side_genre", 2).await;
 
-    let book = Book::query().first_or_fail().await?;
-    app.patch(format!("/api/books/{}", book.isbn))
+    let key = created["isbn"].as_str().unwrap_or_default();
+    app.patch(format!("/api/books/{key}"))
         .json(json!({ "side_genre_ids": [related[0].code] }))
         .await
         .assert_ok();
@@ -243,14 +239,17 @@ async fn side_genres_are_synced(app: Application) -> laravel::Result<()> {
 #[laravel::test]
 async fn an_existing_book_is_updated(app: Application) -> laravel::Result<()> {
     let book = Book::factory().create().await?;
+    let changes = json!({ "title": "Changed" });
 
     app.patch(format!("/api/books/{}", book.isbn))
-        .json(json!({ "title": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("title", "Changed");
-
-    app.assert_database_has("books", json!({ "title": "Changed" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/books/{}", book.isbn))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

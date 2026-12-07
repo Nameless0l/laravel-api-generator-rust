@@ -124,13 +124,11 @@ async fn a_missing_video_is_not_found(app: Application) {
 async fn a_new_video_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload();
 
-    app.post("/api/videos").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "title": payload["title"],
-        "type": payload["type"],
-    });
-    app.assert_database_has("videos", stored).await;
+    let created = app.post("/api/videos").json(&payload).await.assert_created().json();
+    app.get(format!("/api/videos/{}", created["id"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -147,14 +145,17 @@ async fn missing_fields_are_rejected(app: Application) {
 #[laravel::test]
 async fn an_existing_video_is_updated(app: Application) -> laravel::Result<()> {
     let video = Video::factory().create().await?;
+    let changes = json!({ "title": "Changed" });
 
     app.patch(format!("/api/videos/{}", video.id))
-        .json(json!({ "title": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("title", "Changed");
-
-    app.assert_database_has("videos", json!({ "title": "Changed" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/videos/{}", video.id))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

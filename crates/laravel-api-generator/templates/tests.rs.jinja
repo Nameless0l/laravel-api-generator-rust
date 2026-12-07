@@ -1,6 +1,9 @@
 {% set has_payload = tests.payload is not none %}
 {% set payload = "valid_payload().await?" if tests.parents else "valid_payload()" %}
 {% set borrow = "&" if key.is_text else "" %}
+{% set created_url %}
+{% if key.is_quoted %}format!("/api/{{ route }}/{key}"){% else %}format!("/api/{{ route }}/{}", created["{{ key.name }}"]){% endif %}
+{% endset %}
 {% for line in test_imports %}
 {{ line }}
 {% endfor %}
@@ -147,17 +150,21 @@ async fn a_missing_{{ snake }}_is_not_found(app: Application) {
 async fn a_new_{{ snake }}_is_created(app: Application) -> laravel::Result<()> {
     let payload = {{ payload }};
 
-    app.post("/api/{{ route }}").json(&payload).await.assert_created();
-
-{% if tests.stored %}
-    let stored = json!({
-{% for name in tests.stored %}
-        "{{ name }}": payload["{{ name }}"],
-{% endfor %}
-    });
-    app.assert_database_has("{{ table }}", stored).await;
+    let created = app.post("/api/{{ route }}").json(&payload).await.assert_created().json();
+{% if key.is_quoted %}
+    let key = created["{{ key.name }}"].as_str().unwrap_or_default();
+{% endif %}
+    app.get({{ created_url }})
+        .await
+        .assert_ok()
+{% if tests.shown is none %}
+        .assert_json(&payload);
 {% else %}
-    app.assert_database_count("{{ table }}", 1).await;
+        .assert_json(json!({
+{% for name in tests.shown %}
+            "{{ name }}": payload["{{ name }}"],
+{% endfor %}
+        }));
 {% endif %}
 
     Ok(())
@@ -277,11 +284,13 @@ async fn {{ sync.relation }}_are_synced(app: Application) -> laravel::Result<()>
     let mut payload = {{ payload }};
     payload["{{ sync.field }}"] = json!([related[0].{{ sync.key }}, related[1].{{ sync.key }}]);
 
-    app.post("/api/{{ route }}").json(&payload).await.assert_created();
+    let created = app.post("/api/{{ route }}").json(&payload).await.assert_created().json();
     app.assert_database_count("{{ sync.table }}", 2).await;
 
-    let {{ param }} = {{ model }}::query().first_or_fail().await?;
-    app.patch(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
+{% if key.is_quoted %}
+    let key = created["{{ key.name }}"].as_str().unwrap_or_default();
+{% endif %}
+    app.patch({{ created_url }})
         .json(json!({ "{{ sync.field }}": [related[0].{{ sync.key }}] }))
         .await
         .assert_ok();
@@ -325,22 +334,24 @@ async fn an_existing_{{ snake }}_is_updated(app: Application) -> laravel::Result
 {% else %}
     let {{ param }} = {{ model }}::factory().create().await?;
 {% endif %}
-
 {% if tests.update %}
+    let changes = json!({ "{{ tests.update.name }}": {{ tests.update.value }} });
+{% elif tests.new_parent %}
+    let payload = {{ payload }};
+    let changes = json!({ "{{ tests.new_parent }}": payload["{{ tests.new_parent }}"] });
+{% else %}
+    let changes = json!({});
+{% endif %}
+
     app.patch(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
-        .json(json!({ "{{ tests.update.name }}": {{ tests.update.value }} }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("{{ tests.update.name }}", {{ tests.update.value }});
-
-    app.assert_database_has("{{ table }}", json!({ "{{ tests.update.name }}": {{ tests.update.value }} }))
-        .await;
-{% else %}
-    app.patch(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
-        .json(json!({}))
+        .assert_json(&changes);
+    app.get(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
         .await
-        .assert_ok();
-{% endif %}
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

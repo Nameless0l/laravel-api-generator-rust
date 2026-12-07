@@ -123,12 +123,11 @@ async fn a_missing_tag_is_not_found(app: Application) {
 async fn a_new_tag_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload();
 
-    app.post("/api/tags").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "name": payload["name"],
-    });
-    app.assert_database_has("tags", stored).await;
+    let created = app.post("/api/tags").json(&payload).await.assert_created().json();
+    app.get(format!("/api/tags/{}", created["id"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -168,11 +167,10 @@ async fn posts_are_synced(app: Application) -> laravel::Result<()> {
     let mut payload = valid_payload();
     payload["post_ids"] = json!([related[0].id, related[1].id]);
 
-    app.post("/api/tags").json(&payload).await.assert_created();
+    let created = app.post("/api/tags").json(&payload).await.assert_created().json();
     app.assert_database_count("post_tag", 2).await;
 
-    let tag = Tag::query().first_or_fail().await?;
-    app.patch(format!("/api/tags/{}", tag.id))
+    app.patch(format!("/api/tags/{}", created["id"]))
         .json(json!({ "post_ids": [related[0].id] }))
         .await
         .assert_ok();
@@ -186,14 +184,17 @@ async fn posts_are_synced(app: Application) -> laravel::Result<()> {
 #[laravel::test]
 async fn an_existing_tag_is_updated(app: Application) -> laravel::Result<()> {
     let tag = Tag::factory().create().await?;
+    let changes = json!({ "name": "Changed" });
 
     app.patch(format!("/api/tags/{}", tag.id))
-        .json(json!({ "name": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("name", "Changed");
-
-    app.assert_database_has("tags", json!({ "name": "Changed" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/tags/{}", tag.id))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

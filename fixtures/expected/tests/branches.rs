@@ -131,14 +131,12 @@ async fn a_missing_branch_is_not_found(app: Application) {
 async fn a_new_branch_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload().await?;
 
-    app.post("/api/branches").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "manager_id": payload["manager_id"],
-        "name": payload["name"],
-        "address": payload["address"],
-    });
-    app.assert_database_has("branches", stored).await;
+    let created = app.post("/api/branches").json(&payload).await.assert_created().json();
+    let key = created["uuid"].as_str().unwrap_or_default();
+    app.get(format!("/api/branches/{key}"))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -170,14 +168,14 @@ async fn an_unknown_parent_is_rejected(app: Application) -> laravel::Result<()> 
 async fn staff_are_synced(app: Application) -> laravel::Result<()> {
     let related = User::factory().count(2).create().await?;
     let mut payload = valid_payload().await?;
-    payload["user_ids"] = json!([related[0].id, related[1].id]);
+    payload["staff_ids"] = json!([related[0].id, related[1].id]);
 
-    app.post("/api/branches").json(&payload).await.assert_created();
+    let created = app.post("/api/branches").json(&payload).await.assert_created().json();
     app.assert_database_count("branch_user", 2).await;
 
-    let branch = Branch::query().first_or_fail().await?;
-    app.patch(format!("/api/branches/{}", branch.uuid))
-        .json(json!({ "user_ids": [related[0].id] }))
+    let key = created["uuid"].as_str().unwrap_or_default();
+    app.patch(format!("/api/branches/{key}"))
+        .json(json!({ "staff_ids": [related[0].id] }))
         .await
         .assert_ok();
     app.assert_database_count("branch_user", 1).await;
@@ -190,14 +188,17 @@ async fn staff_are_synced(app: Application) -> laravel::Result<()> {
 #[laravel::test]
 async fn an_existing_branch_is_updated(app: Application) -> laravel::Result<()> {
     let branch = Branch::factory().create().await?;
+    let changes = json!({ "name": "Changed" });
 
     app.patch(format!("/api/branches/{}", branch.uuid))
-        .json(json!({ "name": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("name", "Changed");
-
-    app.assert_database_has("branches", json!({ "name": "Changed" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/branches/{}", branch.uuid))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

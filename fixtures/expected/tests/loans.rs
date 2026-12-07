@@ -131,14 +131,11 @@ async fn a_missing_loan_is_not_found(app: Application) {
 async fn a_new_loan_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload().await?;
 
-    app.post("/api/loans").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "book_isbn": payload["book_isbn"],
-        "reader_id": payload["reader_id"],
-        "status": payload["status"],
-    });
-    app.assert_database_has("loans", stored).await;
+    let created = app.post("/api/loans").json(&payload).await.assert_created().json();
+    app.get(format!("/api/loans/{}", created["id"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -183,14 +180,17 @@ async fn an_invalid_choice_is_rejected(app: Application) -> laravel::Result<()> 
 #[laravel::test]
 async fn an_existing_loan_is_updated(app: Application) -> laravel::Result<()> {
     let loan = create!(Loan::factory() { status: LoanStatus::OnTime }).await?;
+    let changes = json!({ "status": "Late fee" });
 
     app.patch(format!("/api/loans/{}", loan.id))
-        .json(json!({ "status": "Late fee" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("status", "Late fee");
-
-    app.assert_database_has("loans", json!({ "status": "Late fee" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/loans/{}", loan.id))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

@@ -44,7 +44,7 @@ pub struct StoreBranch {
     pub closes_at: Option<Time>,
     #[fill(skip)]
     #[validate(bail, max_items(100), each(exists(User::id)))]
-    pub user_ids: Sometimes<Vec<u64>>,
+    pub staff_ids: Sometimes<Vec<u64>>,
 }
 
 #[laravel::input(fills = Branch)]
@@ -61,7 +61,7 @@ pub struct UpdateBranch {
     pub closes_at: Sometimes<Option<Time>>,
     #[fill(skip)]
     #[validate(bail, max_items(100), each(exists(User::id)))]
-    pub user_ids: Sometimes<Vec<u64>>,
+    pub staff_ids: Sometimes<Vec<u64>>,
 }
 
 pub async fn index(Query(query): Query<BranchIndex>) -> laravel::Result<Json<Paginator<Branch>>> {
@@ -111,7 +111,7 @@ pub async fn store(Valid(input): Valid<StoreBranch>) -> laravel::Result<Created<
 
     let branch = db::transaction(async |_| {
         let branch = create!(Branch { ..&input }).await?;
-        if let Some(ids) = input.user_ids.present() {
+        if let Some(ids) = input.staff_ids.present() {
             branch.staff().sync(ids).await?;
         }
 
@@ -127,7 +127,7 @@ pub async fn update(mut branch: Branch, Valid(input): Valid<UpdateBranch>) -> la
 
     db::transaction(async |_| {
         update!(branch { ..&input }).await?;
-        if let Some(ids) = input.user_ids.present() {
+        if let Some(ids) = input.staff_ids.present() {
             branch.staff().sync(ids).await?;
         }
 

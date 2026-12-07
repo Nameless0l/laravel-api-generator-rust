@@ -127,14 +127,11 @@ async fn a_missing_comment_is_not_found(app: Application) {
 async fn a_new_comment_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload().await?;
 
-    app.post("/api/comments").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "body": payload["body"],
-        "commentable_type": payload["commentable_type"],
-        "commentable_id": payload["commentable_id"],
-    });
-    app.assert_database_has("comments", stored).await;
+    let created = app.post("/api/comments").json(&payload).await.assert_created().json();
+    app.get(format!("/api/comments/{}", created["id"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -210,14 +207,17 @@ async fn the_commentable_is_changed_then_emptied(app: Application) -> laravel::R
 #[laravel::test]
 async fn an_existing_comment_is_updated(app: Application) -> laravel::Result<()> {
     let comment = Comment::factory().create().await?;
+    let changes = json!({ "body": "Changed" });
 
     app.patch(format!("/api/comments/{}", comment.id))
-        .json(json!({ "body": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("body", "Changed");
-
-    app.assert_database_has("comments", json!({ "body": "Changed" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/comments/{}", comment.id))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

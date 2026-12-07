@@ -123,12 +123,11 @@ async fn a_missing_category_is_not_found(app: Application) {
 async fn a_new_category_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload();
 
-    app.post("/api/categories").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "name": payload["name"],
-    });
-    app.assert_database_has("categories", stored).await;
+    let created = app.post("/api/categories").json(&payload).await.assert_created().json();
+    app.get(format!("/api/categories/{}", created["id"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -165,15 +164,17 @@ async fn a_duplicate_value_is_rejected(app: Application) -> laravel::Result<()> 
 #[laravel::test]
 async fn an_existing_category_is_updated(app: Application) -> laravel::Result<()> {
     let category = Category::factory().create().await?;
+    let changes = json!({ "name": "Changed" });
 
     app.patch(format!("/api/categories/{}", category.id))
-        .json(json!({ "name": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("name", "Changed");
-
-    app.assert_database_has("categories", json!({ "name": "Changed" }))
-        .await;
+        .assert_json(&changes);
+    app.get(format!("/api/categories/{}", category.id))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

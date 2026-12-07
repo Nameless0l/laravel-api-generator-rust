@@ -79,9 +79,7 @@ pub(crate) fn default_literal(field: &Field, default: &str) -> String {
     match field.ty {
         FieldType::Boolean => matches!(default, "true" | "1").to_string(),
         FieldType::Integer | FieldType::Bigint => whole.unwrap_or_default(),
-        FieldType::Float | FieldType::Decimal => {
-            whole.unwrap_or_else(|_| format!("{:?}", default.parse::<f64>().unwrap_or_default()))
-        }
+        FieldType::Float | FieldType::Decimal => whole.unwrap_or_else(|_| format!("{default:?}")),
         _ => format!("{default:?}"),
     }
 }
@@ -291,8 +289,8 @@ mod tests {
             r#"table.decimal("price", 8, 2).default(0)"#
         );
         assert_eq!(
-            column_of("rate", "float default=1.50"),
-            r#"table.double("rate").default(1.5)"#
+            column_of("rate", "float default=3.14"),
+            r#"table.double("rate").default("3.14")"#
         );
         assert_eq!(
             column_of("opens", "time default=09:00"),

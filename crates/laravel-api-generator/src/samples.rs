@@ -5,7 +5,7 @@ use regex_syntax::hir::{Class, Hir, HirKind};
 use crate::mapping::integer_literal;
 use crate::naming::rust_ident;
 use crate::rules::{
-    Range, applied, args_of, has_rule, integers, lengths, list, pattern, reals, strftime, written_places,
+    Range, applied, args_of, decimal_size, has_rule, integers, lengths, list, pattern, reals, strftime, written_places,
 };
 use crate::{Field, FieldType};
 
@@ -59,6 +59,12 @@ pub fn sample(field: &Field, changed: bool) -> Option<String> {
         FieldType::Uuid => format!("{:?}", UUIDS[index]),
         FieldType::Enum(values) => format!("{:?}", values.get(index).or(values.first())?),
     })
+}
+
+pub fn is_shown_as_sent(field: &Field, sample: &str) -> bool {
+    let number = sample.trim_matches('"');
+    field.ty != FieldType::Decimal
+        || (number.len() < 16 && !number.ends_with('0') && written_places(number) == decimal_size(field).1)
 }
 
 fn text_sample(field: &Field, changed: bool) -> Option<String> {
@@ -188,17 +194,20 @@ fn real_sample(field: &Field, changed: bool) -> Option<String> {
     let required_places = args_of(field, "decimal").and_then(|args| list(args)[0].parse().ok());
     let required_places: usize = required_places.unwrap_or(0);
     let step = args_of(field, "multiple_of").unwrap_or("0");
-    let places = required_places
-        .max(written_places(step))
-        .max(if is_decimal { 2 } else { 1 });
+    let usual_places = if is_decimal { decimal_size(field).1.min(6) } else { 1 };
+    let places = required_places.max(written_places(step)).max(usual_places);
 
     let scale = 10f64.powi(places as i32);
     let (low, high) = reals(field);
-    let low = low.map(|low| (low * scale - 1e-6).ceil() as i64);
-    let high = high.map(|high| (high * scale + 1e-6).floor() as i64);
+    let mut low = low.map(|low| (low * scale - 1e-6).ceil() as i64);
+    let mut high = high.map(|high| (high * scale + 1e-6).floor() as i64);
     let step = (step.parse::<f64>().ok()? * scale).round() as i64;
-    let preferred = if is_decimal { [9.99, 12.5] } else { [1.5, 2.5] };
-    let preferred = preferred.map(|value| (value * scale).round() as i64);
+    if is_decimal && step == 0 && low < high {
+        low = low.map(|low| low + i64::from(low % 10 == 0));
+        high = high.map(|high| high - i64::from(high % 10 == 0));
+    }
+    let preferred = if is_decimal { [9.999999, 12.345678] } else { [1.5, 2.5] };
+    let preferred = preferred.map(|value| (value * scale) as i64);
     let value = pick(preferred, (low, high), step, changed)? as f64 / scale;
     if is_decimal {
         return Some(format!("\"{value:.places$}\""));
@@ -299,11 +308,20 @@ mod tests {
         assert_eq!(samples("bigint", "digits:11"), ["10000000000_i64", "10000000001_i64"]);
         assert_eq!(samples("float", "between:0,2"), ["1.5", "2.0"]);
         assert_eq!(samples("float", "multiple_of:0.25"), ["1.5", "2.5"]);
-        assert_eq!(samples("decimal", ""), [r#""9.99""#, r#""12.50""#]);
-        assert_eq!(samples("decimal", "max:5|decimal:2"), [r#""5.00""#, r#""4.99""#]);
+        assert_eq!(samples("decimal", ""), [r#""9.99""#, r#""12.34""#]);
+        assert_eq!(samples("decimal", "max:5|decimal:2"), [r#""4.99""#, r#""4.98""#]);
+        assert_eq!(samples("decimal", "min:100"), [r#""100.01""#, r#""100.02""#]);
+        assert_eq!(samples("decimal", "decimal:0,4"), [r#""9.9999""#, r#""12.3456""#]);
         assert_eq!(samples("decimal", "size:0.29")[0], r#""0.29""#);
         assert_eq!(samples("date", "after:today"), [r#""2099-01-31""#, r#""2099-02-28""#]);
         assert_eq!(samples("enum(a,b)", ""), [r#""a""#, r#""b""#]);
+    }
+
+    #[test]
+    fn knows_the_decimals_that_lose_a_zero() {
+        let shown = |rules: &str| is_shown_as_sent(&named("price", "decimal", rules), &samples("decimal", rules)[0]);
+        assert!(["", "max:5", "min:100", "decimal:0,4"].into_iter().all(shown));
+        assert!(!["size:5", "multiple_of:0.5", "decimal:0,12"].into_iter().any(shown));
     }
 
     #[test]

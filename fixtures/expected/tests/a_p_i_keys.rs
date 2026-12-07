@@ -126,13 +126,14 @@ async fn a_missing_a_p_i_key_is_not_found(app: Application) {
 async fn a_new_a_p_i_key_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload();
 
-    app.post("/api/a-p-i-keys").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "secret": payload["secret"],
-        "revoked": payload["revoked"],
-    });
-    app.assert_database_has("a_p_i_keys", stored).await;
+    let created = app.post("/api/a-p-i-keys").json(&payload).await.assert_created().json();
+    app.get(format!("/api/a-p-i-keys/{}", created["id"]))
+        .await
+        .assert_ok()
+        .assert_json(json!({
+            "secret": payload["secret"],
+            "revoked": payload["revoked"],
+        }));
 
     Ok(())
 }
@@ -149,14 +150,17 @@ async fn missing_fields_are_rejected(app: Application) {
 #[laravel::test]
 async fn an_existing_a_p_i_key_is_updated(app: Application) -> laravel::Result<()> {
     let a_p_i_key = create!(APIKey::factory() { revoked: false }).await?;
+    let changes = json!({ "revoked": true });
 
     app.patch(format!("/api/a-p-i-keys/{}", a_p_i_key.id))
-        .json(json!({ "revoked": true }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("revoked", true);
-
-    app.assert_database_has("a_p_i_keys", json!({ "revoked": true })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/a-p-i-keys/{}", a_p_i_key.id))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }

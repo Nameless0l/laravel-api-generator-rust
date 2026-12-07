@@ -109,16 +109,6 @@ impl Graph {
             .collect()
     }
 
-    pub fn ids_field(&self, entity: &Entity, relation: &Relation) -> String {
-        let same_target = of_kind(&entity.relations, relation.kind).filter(|other| other.target == relation.target);
-        let related = if same_target.count() > 1 {
-            naming::singular(&relation.name)
-        } else {
-            naming::snake(relation.target())
-        };
-        format!("{related}_ids")
-    }
-
     pub fn exports(&self, entity: &Entity) -> Vec<String> {
         let mut types = own_types(entity);
         let morphs = of_kind(&entity.relations, RelationKind::MorphTo);
@@ -126,6 +116,10 @@ impl Graph {
         types.sort();
         types
     }
+}
+
+pub fn ids_field(relation: &Relation) -> String {
+    format!("{}_ids", naming::singular(&naming::snake(&relation.name)))
 }
 
 pub fn resolve(entities: Vec<Entity>) -> Result<Graph, GeneratorError> {
@@ -564,7 +558,7 @@ fn members_of(graph: &Graph, entity: &Entity) -> Vec<String> {
         members.push(relation.name.clone());
         match relation.kind {
             RelationKind::BelongsTo => members.extend(relation.foreign_key.clone()),
-            RelationKind::BelongsToMany => members.push(graph.ids_field(entity, relation)),
+            RelationKind::BelongsToMany => members.push(ids_field(relation)),
             RelationKind::MorphTo => members.extend(["type", "id"].map(|part| format!("{}_{part}", relation.name))),
             _ => {}
         }
@@ -739,10 +733,7 @@ entities:
             relation(&graph, "Tag", "posts").pivot_table.as_deref(),
             Some("post_tag")
         );
-        assert_eq!(
-            graph.ids_field(graph.entity("Post").unwrap(), relation(&graph, "Post", "tags")),
-            "tag_ids"
-        );
+        assert_eq!(ids_field(relation(&graph, "Post", "tags")), "tag_ids");
     }
 
     #[test]
@@ -821,10 +812,9 @@ entities:
             relation(&graph, "Tag", "posts").pivot_table.as_deref(),
             Some("post_tag")
         );
-        assert_eq!(
-            graph.ids_field(graph.entity("Post").unwrap(), relation(&graph, "Post", "topics")),
-            "topic_ids"
-        );
+        assert_eq!(ids_field(relation(&graph, "Post", "tags")), "tag_ids");
+        assert_eq!(ids_field(relation(&graph, "Post", "topics")), "topic_ids");
+        assert_eq!(ids_field(relation(&graph, "Tag", "articles")), "article_ids");
     }
 
     #[test]

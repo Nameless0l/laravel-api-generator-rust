@@ -126,13 +126,11 @@ async fn a_missing_city_is_not_found(app: Application) {
 async fn a_new_city_is_created(app: Application) -> laravel::Result<()> {
     let payload = valid_payload().await?;
 
-    app.post("/api/cities").json(&payload).await.assert_created();
-
-    let stored = json!({
-        "country_code": payload["country_code"],
-        "name": payload["name"],
-    });
-    app.assert_database_has("cities", stored).await;
+    let created = app.post("/api/cities").json(&payload).await.assert_created().json();
+    app.get(format!("/api/cities/{}", created["id"]))
+        .await
+        .assert_ok()
+        .assert_json(&payload);
 
     Ok(())
 }
@@ -163,14 +161,17 @@ async fn an_unknown_parent_is_rejected(app: Application) -> laravel::Result<()> 
 #[laravel::test]
 async fn an_existing_city_is_updated(app: Application) -> laravel::Result<()> {
     let city = City::factory().create().await?;
+    let changes = json!({ "name": "Changed" });
 
     app.patch(format!("/api/cities/{}", city.id))
-        .json(json!({ "name": "Changed" }))
+        .json(&changes)
         .await
         .assert_ok()
-        .assert_json_path("name", "Changed");
-
-    app.assert_database_has("cities", json!({ "name": "Changed" })).await;
+        .assert_json(&changes);
+    app.get(format!("/api/cities/{}", city.id))
+        .await
+        .assert_ok()
+        .assert_json(&changes);
 
     Ok(())
 }
