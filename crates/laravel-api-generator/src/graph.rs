@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::naming::{self, RESERVED_TYPES, names, plural, rust_ident};
+use crate::rules::needs_bigint;
 use crate::{Entity, FieldType, GeneratorError, Relation, RelationKind, Warning};
 
 pub const USER: &str = "User";
@@ -130,6 +131,11 @@ impl Graph {
 pub fn resolve(entities: Vec<Entity>) -> Result<Graph, GeneratorError> {
     let mut warnings = Vec::new();
     let mut entities = admit_user(entities, &mut warnings);
+    for field in entities.iter_mut().flat_map(|entity| &mut entity.fields) {
+        if needs_bigint(field) {
+            field.ty = FieldType::Bigint;
+        }
+    }
     let keys: Keys = entities
         .iter()
         .map(|entity| (entity.name.clone(), key_of(entity)))
@@ -664,6 +670,22 @@ mod tests {
         assert_eq!(relation(&graph, "Tag", "posts").kind, RelationKind::BelongsToMany);
         assert_eq!(relation(&graph, "Country", "cities").kind, RelationKind::HasMany);
         assert_eq!(graph.warnings, []);
+    }
+
+    #[test]
+    fn widens_an_integer_its_values_do_not_fit() {
+        let graph = graph(
+            "
+entities:
+  Item:
+    fields:
+      small: { type: integer, rules: 'max:2147483647' }
+      large: { type: integer, rules: 'max:2147483648' }
+      long: { type: integer, rules: 'digits:13' }
+",
+        );
+        let types: Vec<&FieldType> = graph.entities[0].fields.iter().map(|field| &field.ty).collect();
+        assert_eq!(types, [&FieldType::Integer, &FieldType::Bigint, &FieldType::Bigint]);
     }
 
     #[test]

@@ -1,10 +1,11 @@
 {% set input = "&input" if syncs or checks else "input" %}
+{% set created %}create!({{ model }} { {% for check in checks %}{{ check.ident }}_type, {% endfor %}..{{ input }} }).await?;{% endset %}
 {% for line in handler_imports %}
 {{ line }}
 {% endfor %}
 
-const PER_PAGE: u64 = 15;
-const MAX_PER_PAGE: u64 = 100;
+const PER_PAGE: i64 = 15;
+const MAX_PER_PAGE: i64 = 100;
 const SORTABLE: &[&str] = &{{ sorts }};
 
 #[laravel::query]
@@ -12,7 +13,7 @@ pub struct {{ model }}Index {
     #[default]
     pub filter: serde_json::Map<String, serde_json::Value>,
     pub sort: Option<String>,
-    pub per_page: Option<u64>,
+    pub per_page: Option<i64>,
 }
 
 #[laravel::input(fills = {{ model }})]
@@ -64,7 +65,7 @@ pub async fn index(Query(query): Query<{{ model }}Index>) -> laravel::Result<Jso
         }
     }
 
-    let per_page = query.per_page.unwrap_or(PER_PAGE).clamp(1, MAX_PER_PAGE);
+    let per_page = query.per_page.unwrap_or(PER_PAGE).clamp(1, MAX_PER_PAGE) as u64;
     let {{ table }} = {{ table }}.order_by({{ model }}::{{ key.ident }}.desc()).paginate(per_page).await?;
 
     Ok(Json({{ table }}.with_query_string()))
@@ -85,12 +86,21 @@ pub async fn store(Valid(input): Valid<Store{{ model }}>) -> laravel::Result<Cre
 {% if checks %}
 
 {% endif %}
-    let {{ param }} = create!({{ model }} { {% for check in checks %}{{ check.ident }}_type, {% endfor %}..{{ input }} }).await?;
+{% if syncs %}
+    let {{ param }} = db::transaction(async |_| {
+        let {{ param }} = {{ created }}
 {% for sync in syncs %}
-    if let Some(ids) = input.{{ sync.field }}.present() {
-        {{ param }}.{{ sync.relation }}().sync(ids).await?;
-    }
+        if let Some(ids) = input.{{ sync.field }}.present() {
+            {{ param }}.{{ sync.relation }}().sync(ids).await?;
+        }
 {% endfor %}
+
+        Ok({{ param }})
+    })
+    .await?;
+{% else %}
+    let {{ param }} = {{ created }}
+{% endif %}
 
     Ok(Created({{ param }}))
 }
@@ -98,6 +108,9 @@ pub async fn store(Valid(input): Valid<Store{{ model }}>) -> laravel::Result<Cre
 pub async fn update(mut {{ param }}: {{ model }}, Valid(input): Valid<Update{{ model }}>) -> laravel::Result<Json<{{ model }}>> {
     laravel::abort_unless({{ model }}Policy::update(None, &{{ param }}), 403)?;
 
+{% if syncs %}
+    db::transaction(async |_| {
+{% endif %}
 {% if checks %}
     let mut changes = {{ param }}.update().fill(&input);
 {% for check in checks %}
@@ -111,11 +124,17 @@ pub async fn update(mut {{ param }}: {{ model }}, Valid(input): Valid<Update{{ m
 {% else %}
     update!({{ param }} { ..{{ input }} }).await?;
 {% endif %}
+{% if syncs %}
 {% for sync in syncs %}
     if let Some(ids) = input.{{ sync.field }}.present() {
         {{ param }}.{{ sync.relation }}().sync(ids).await?;
     }
 {% endfor %}
+
+    Ok(())
+    })
+    .await?;
+{% endif %}
 
     Ok(Json({{ param }}))
 }

@@ -17,7 +17,9 @@ pub enum {{ enum.name }} {
 {% for morph in morphs %}
 
 #[morph]
+{% if morph.parents | length > 1 %}
 #[allow(clippy::large_enum_variant)]
+{% endif %}
 pub enum {{ morph.name }} {
 {% for parent in morph.parents %}
     {{ parent }}({{ parent }}),

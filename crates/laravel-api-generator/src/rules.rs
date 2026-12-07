@@ -81,11 +81,23 @@ pub(crate) fn list(args: &str) -> Vec<&str> {
 
 pub(crate) fn lengths(field: &Field) -> Range<usize> {
     let (low, high) = intersection(parsed(field).filter_map(|(name, args)| range(name, args)));
-    (low, high.or((field.ty == FieldType::String).then_some(255)))
+    let high = high.or((field.ty == FieldType::String).then_some(255));
+    let indexed = match field.ty {
+        FieldType::String if field.primary => 255,
+        FieldType::String if field.unique => 768,
+        _ => usize::MAX,
+    };
+    (low, high.map(|high| high.min(indexed)))
+}
+
+pub(crate) fn needs_bigint(field: &Field) -> bool {
+    let (low, high) = integers(field);
+    let mut bounds = low.into_iter().chain(high);
+    field.ty == FieldType::Integer && !field.primary && bounds.any(|bound| i32::try_from(bound).is_err())
 }
 
 pub(crate) fn integers(field: &Field) -> Range<i64> {
-    intersection(parsed(field).filter_map(|(name, args)| integer_range(field, name, args)))
+    intersection(parsed(field).filter_map(|(name, args)| integer_range(name, args)))
 }
 
 pub(crate) fn reals(field: &Field) -> Range<f64> {
@@ -245,7 +257,7 @@ fn text_rule(name: &str, args: &str) -> Option<Vec<String>> {
 fn number_rule(field: &Field, name: &str, args: &str) -> Option<Vec<String>> {
     let integer = matches!(field.ty, FieldType::Integer | FieldType::Bigint);
     let is_bound = if integer {
-        integer_range(field, name, args).is_some()
+        integer_range(name, args).is_some()
     } else {
         real_range(name, args).is_some()
     };
@@ -291,11 +303,7 @@ fn real_range(name: &str, args: &str) -> Option<Range<f64>> {
         .filter(|(low, high): &Range<f64>| [low, high].into_iter().flatten().all(|bound| bound.is_finite()))
 }
 
-fn integer_range(field: &Field, name: &str, args: &str) -> Option<Range<i64>> {
-    let (smallest, largest) = match field.ty {
-        FieldType::Integer => (i64::from(i32::MIN), i64::from(i32::MAX)),
-        _ => (i64::MIN, i64::MAX),
-    };
+fn integer_range(name: &str, args: &str) -> Option<Range<i64>> {
     let list = list(args);
     let digits = |index: usize| list.get(index)?.parse::<u32>().ok();
     let first_with = |digits: u32| {
@@ -306,15 +314,13 @@ fn integer_range(field: &Field, name: &str, args: &str) -> Option<Range<i64>> {
         }
     };
     let last_with = |digits: u32| 10i64.saturating_pow(digits).saturating_sub(1);
-    let (low, high) = match name {
+    Some(match name {
         "digits" => (Some(first_with(digits(0)?)), Some(last_with(digits(0)?))),
         "digits_between" => (Some(first_with(digits(0)?)), Some(last_with(digits(1)?))),
         "min_digits" => (Some(first_with(digits(0)?)), None),
         "max_digits" => (None, Some(last_with(digits(0)?))),
         _ => range(name, args)?,
-    };
-    let fitted = |bound: i64| bound.clamp(smallest, largest);
-    Some((low.map(fitted), high.map(fitted)))
+    })
 }
 
 fn intersection<T: Copy + PartialOrd>(ranges: impl Iterator<Item = Range<T>>) -> Range<T> {
@@ -438,6 +444,7 @@ mod tests {
         ];
         assert_eq!(rules_of("string unique", &[]).update, expected);
         assert_eq!(rules_of("string unique", &[]).store[2], "unique(Item::code)");
+        assert_eq!(rules_of("string unique", &["max:2000"]).store[1], "max_length(768)");
         for rule in ["unique", "unique:items", "unique:items,code"] {
             assert_eq!(rules_of("string", &[rule]).update, expected);
         }
@@ -483,7 +490,7 @@ mod tests {
     fn translates_number_rules() {
         assert_eq!(store("integer", "between:1,5"), "required, between(1, 5)");
         assert_eq!(store("integer", "digits:4"), "required, between(1000, 9999)");
-        assert_eq!(store("integer", "max_digits:10"), "required, max_value(2147483647)");
+        assert_eq!(store("bigint", "max_digits:10"), "required, max_value(9999999999)");
         assert_eq!(store("float", "min:0"), "required, min_value(0.0)");
         assert_eq!(store("decimal", "min:0"), "required, between(0, 999999.99)");
         assert_eq!(

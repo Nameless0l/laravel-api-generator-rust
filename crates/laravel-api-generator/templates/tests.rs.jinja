@@ -103,6 +103,10 @@ async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
         .await
         .assert_ok()
         .assert_json_path("per_page", 100);
+    app.get("/api/{{ route }}?per_page=-5")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 1);
 
     Ok(())
 }
@@ -245,15 +249,22 @@ async fn an_invalid_choice_is_rejected(app: Application) -> laravel::Result<()> 
 
 #[laravel::test]
 async fn a_duplicate_value_is_rejected(app: Application) -> laravel::Result<()> {
-    let existing = {{ model }}::factory().create().await?;
-    let mut payload = {{ payload }};
-    payload["{{ tests.unique.name }}"] = json!(existing.{{ tests.unique.value }});
+    let payload = {{ payload }};
 
+    app.post("/api/{{ route }}").json(&payload).await.assert_created();
     app.post("/api/{{ route }}")
         .json(&payload)
         .await
         .assert_unprocessable()
-        .assert_invalid(&["{{ tests.unique.name }}"]);
+        .assert_invalid(&[{% for name in tests.unique %}"{{ name }}"{% if not loop.last %}, {% endif %}{% endfor %}]);
+{% if tests.keeps_unique %}
+
+    let {{ param }} = {{ model }}::query().first_or_fail().await?;
+    app.patch(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
+        .json(&payload)
+        .await
+        .assert_ok();
+{% endif %}
 
     Ok(())
 }
@@ -275,15 +286,47 @@ async fn {{ sync.relation }}_are_synced(app: Application) -> laravel::Result<()>
         .await
         .assert_ok();
     app.assert_database_count("{{ sync.table }}", 1).await;
+{% if sync.column %}
+    app.assert_database_has("{{ sync.table }}", json!({ "{{ sync.column }}": related[0].{{ sync.key }} })).await;
+{% endif %}
 
     Ok(())
 }
 {% endfor %}
 {% endif %}
+{% for check in checks %}
+
+#[laravel::test]
+async fn the_{{ check.ident }}_is_changed_then_emptied(app: Application) -> laravel::Result<()> {
+    let {{ param }} = {{ model }}::factory().create().await?;
+    let related = {{ check.last }}::factory().count(2).create().await?;
+
+    for payload in [
+        json!({ "{{ check.name }}_type": "{{ check.last_kind }}", "{{ check.name }}_id": related[1].{{ check.last_key }} }),
+        json!({ "{{ check.name }}_type": null, "{{ check.name }}_id": null }),
+    ] {
+        app.patch(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
+            .json(&payload)
+            .await
+            .assert_ok()
+            .assert_json(&payload);
+        app.get(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
+            .await
+            .assert_ok()
+            .assert_json(&payload);
+    }
+
+    Ok(())
+}
+{% endfor %}
 
 #[laravel::test]
 async fn an_existing_{{ snake }}_is_updated(app: Application) -> laravel::Result<()> {
+{% if tests.start %}
+    let {{ param }} = create!({{ model }}::factory() { {{ tests.start.name }}: {{ tests.start.value }} }).await?;
+{% else %}
     let {{ param }} = {{ model }}::factory().create().await?;
+{% endif %}
 
 {% if tests.update %}
     app.patch(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))

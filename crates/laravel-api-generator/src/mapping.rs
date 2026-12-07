@@ -3,7 +3,8 @@ use crate::naming::{rust_ident, variant_name};
 use crate::rules::{decimal_size, lengths};
 use crate::{Field, FieldType};
 
-const LONGEST_STRING: usize = 16_383;
+const LONGEST_STRING: usize = 1_000;
+const LONGEST_TEXT: usize = 16_383;
 
 pub fn rust_type(field: &Field, enum_name: &str) -> String {
     match &field.ty {
@@ -28,12 +29,14 @@ pub fn column(field: &Field) -> String {
     let mut column = match &field.ty {
         FieldType::Integer if field.primary => return format!("table.increments({name:?})"),
         FieldType::Bigint if field.primary => return format!("table.big_increments({name:?})"),
-        FieldType::String => match lengths(field).1 {
-            Some(length) if length > LONGEST_STRING => format!("table.text({name:?})"),
-            Some(length) if length > 255 => format!("table.string({name:?}).length({length})"),
-            _ => format!("table.string({name:?})"),
+        FieldType::String | FieldType::Text => match lengths(field).1 {
+            Some(length) if length > LONGEST_TEXT => format!("table.long_text({name:?})"),
+            Some(length) if field.ty == FieldType::String && length <= 255 => format!("table.string({name:?})"),
+            Some(length) if field.ty == FieldType::String && length <= LONGEST_STRING => {
+                format!("table.string({name:?}).length({length})")
+            }
+            _ => format!("table.text({name:?})"),
         },
-        FieldType::Text => format!("table.text({name:?})"),
         FieldType::Integer => format!("table.integer({name:?})"),
         FieldType::Bigint => format!("table.big_integer({name:?})"),
         FieldType::Float => format!("table.double({name:?})"),
@@ -121,9 +124,6 @@ pub fn morph_columns(name: &str, key: KeyType) -> Vec<String> {
 }
 
 pub fn faker(field: &Field, enum_name: &str) -> Option<String> {
-    if field.nullable || field.default.is_some() {
-        return None;
-    }
     if field.primary {
         return (field.ty == FieldType::String).then(|| "fake.unique().alphanumeric(10).to_lowercase()".to_string());
     }
@@ -234,7 +234,16 @@ mod tests {
         for (spec, rule, expected) in [
             ("string", "max:255", r#"table.string("size")"#),
             ("string", "between:1,500", r#"table.string("size").length(500)"#),
-            ("string", "max:20000", r#"table.text("size")"#),
+            ("string", "max:2000", r#"table.text("size")"#),
+            ("string", "max:20000", r#"table.long_text("size")"#),
+            (
+                "string unique",
+                "max:2000",
+                r#"table.string("size").length(768).unique()"#,
+            ),
+            ("string primary", "max:2000", r#"table.string("size").primary()"#),
+            ("text", "max:2000", r#"table.text("size")"#),
+            ("text", "max:20000", r#"table.long_text("size")"#),
             ("decimal", "between:0,100", r#"table.decimal("size", 8, 2)"#),
             ("decimal", "max:100000000", r#"table.decimal("size", 11, 2)"#),
             ("decimal", "decimal:0,4", r#"table.decimal("size", 10, 4)"#),
@@ -341,8 +350,8 @@ mod tests {
             fake("status", "enum(draft,published)"),
             "fake.pick(&[PostStatus::Draft, PostStatus::Published])"
         );
-        assert_eq!(faker(&field("content", "text nullable"), ""), None);
-        assert_eq!(faker(&field("views", "integer default=0"), ""), None);
+        assert_eq!(fake("content", "text nullable"), "fake.paragraph()");
+        assert_eq!(fake("views", "integer default=0"), "fake.number(1..=1000)");
         assert_eq!(faker(&field("number", "integer primary"), ""), None);
     }
 
