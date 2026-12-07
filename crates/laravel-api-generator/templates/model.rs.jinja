@@ -1,0 +1,83 @@
+{% for line in model_imports %}
+{{ line }}
+{% endfor %}
+{% for enum in enums %}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "snake_case")]
+pub enum {{ enum.name }} {
+{% for variant in enum.variants %}
+{% if variant.rename %}
+    #[serde(rename = {{ variant.rename }})]
+{% endif %}
+    {{ variant.name }},
+{% endfor %}
+}
+{% endfor %}
+{% for morph in morphs %}
+
+#[morph]
+#[allow(clippy::large_enum_variant)]
+pub enum {{ morph.name }} {
+{% for parent in morph.parents %}
+    {{ parent }}({{ parent }}),
+{% endfor %}
+}
+{% endfor %}
+
+#[model(table = "{{ table }}")]
+pub struct {{ model }} {
+{% for field in fields %}
+{% for attr in field.attrs %}
+    {{ attr }}
+{% endfor %}
+    pub {{ field.ident }}: {{ field.ty }},
+{% endfor %}
+{% if relations %}
+
+{% for relation in relations %}
+{% for attr in relation.attrs %}
+    {{ attr }}
+{% endfor %}
+    pub {{ relation.ident }}: {{ relation.ty }},
+{% endfor %}
+{% endif %}
+}
+
+pub struct {{ model }}Policy;
+
+#[policy]
+impl {{ model }}Policy {
+    pub fn view_any(_user: Option<&User>) -> bool {
+        true
+    }
+
+    pub fn view(_user: Option<&User>, _{{ param }}: &{{ model }}) -> bool {
+        true
+    }
+
+    pub fn create(_user: Option<&User>) -> bool {
+        true
+    }
+
+    pub fn update(_user: Option<&User>, _{{ param }}: &{{ model }}) -> bool {
+        true
+    }
+
+    pub fn delete(_user: Option<&User>, _{{ param }}: &{{ model }}) -> bool {
+        true
+    }
+}
+
+#[factory({{ model }})]
+pub struct {{ model }}Factory;
+
+impl {{ model }}Factory {
+    fn definition({{ fake }}: &mut Faker) -> impl IntoCreate<{{ model }}> {
+        create!({{ model }} {
+{% for line in factory %}
+            {{ line }},
+{% endfor %}
+        })
+    }
+}

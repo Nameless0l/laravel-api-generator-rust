@@ -422,6 +422,10 @@ fn resolve_morphs(entities: &mut [Entity], keys: &Keys) -> Result<BTreeMap<Strin
             let reason = format!("its parents need the same key type, {}", found.join(", "));
             return Err(invalid(child, relation, reason));
         }
+        if naming::morph_ident(&relation.name).is_none() {
+            let reason = "Laravel Rust already uses this name in every model, choose another one";
+            return Err(invalid(child, relation, reason));
+        }
         let base = naming::morph_enum_name(&relation.name);
         let shared = types.iter().filter(|ty| **ty == base).count() > 1;
         let name = if shared { format!("{child}{base}") } else { base };
@@ -942,6 +946,13 @@ entities:
                 Note: { fields: { body: text }, relations: { notable: morphTo } }"
             ),
             "relation 'Note.notable': its parents need the same key type, Post has u64, Country has String"
+        );
+        assert_eq!(
+            post(
+                "notes: morphMany Note",
+                ", Note: { fields: { body: text }, relations: { load: morphTo } }"
+            ),
+            "relation 'Note.load': Laravel Rust already uses this name in every model, choose another one"
         );
     }
 

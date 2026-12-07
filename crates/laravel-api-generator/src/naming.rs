@@ -57,7 +57,7 @@ const MODEL_FUNCTIONS: &[&str] = &[
     "without_relations",
 ];
 
-const LOCALS: &[&str] = &["app", "auth", "ids", "input", "payload", "related"];
+const LOCALS: &[&str] = &["app", "auth", "changes", "ids", "input", "payload", "related"];
 
 pub(crate) const RESERVED_TYPES: &[&str] = &[
     "Application",
@@ -202,6 +202,18 @@ pub fn rust_ident(name: &str) -> String {
     if reserved { format!("{snake}_") } else { snake }
 }
 
+pub fn morph_ident(name: &str) -> Option<String> {
+    let snake = name.to_snake_case();
+    let has_no_raw_form = matches!(snake.as_str(), "crate" | "self" | "super");
+    if has_no_raw_form || MODEL_FUNCTIONS.contains(&snake.as_str()) {
+        None
+    } else if KEYWORDS.contains(&snake.as_str()) {
+        Some(format!("r#{snake}"))
+    } else {
+        Some(snake)
+    }
+}
+
 pub fn pivot_table(a: &str, b: &str) -> String {
     let mut pair = [snake(a), snake(b)];
     pair.sort();
@@ -303,6 +315,10 @@ mod tests {
         assert_eq!(rust_ident("type"), "type_");
         assert_eq!(rust_ident("query"), "query_");
         assert_eq!(rust_ident("firstName"), "first_name");
+        assert_eq!(morph_ident("mainParent").as_deref(), Some("main_parent"));
+        assert_eq!(morph_ident("type").as_deref(), Some("r#type"));
+        assert_eq!(morph_ident("self"), None);
+        assert_eq!(morph_ident("load"), None);
         assert!(is_identifier("first_name") && is_identifier("_hidden") && is_identifier("address2"));
         assert!(!is_identifier("2fa") && !is_identifier("_") && !is_identifier("my-tag") && !is_identifier("prénom"));
     }

@@ -1,0 +1,333 @@
+{% set has_payload = tests.payload is not none %}
+{% set payload = "valid_payload().await?" if tests.parents else "valid_payload()" %}
+{% set borrow = "&" if key.is_text else "" %}
+{% for line in test_imports %}
+{{ line }}
+{% endfor %}
+{% if has_payload and tests.parents %}
+
+async fn valid_payload() -> laravel::Result<serde_json::Value> {
+{% for parent in tests.parents %}
+    let {{ parent.name }} = {{ parent.value }}::factory().create().await?;
+{% endfor %}
+
+    Ok(json!({
+{% for entry in tests.payload %}
+        "{{ entry.name }}": {{ entry.value }},
+{% endfor %}
+    }))
+}
+{% elif has_payload %}
+
+fn valid_payload() -> serde_json::Value {
+    json!({
+{% for entry in tests.payload %}
+        "{{ entry.name }}": {{ entry.value }},
+{% endfor %}
+    })
+}
+{% endif %}
+
+#[laravel::test]
+async fn {{ table }}_are_listed_with_pagination(app: Application) -> laravel::Result<()> {
+    {{ model }}::factory().count(3).create().await?;
+
+    app.get("/api/{{ route }}")
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 3)
+        .assert_json_path("total", 3);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_filter_narrows_the_list(app: Application) -> laravel::Result<()> {
+    let {{ table }} = {{ model }}::factory().count(3).create().await?;
+    let {{ param }} = &{{ table }}[1];
+
+    app.get(format!("/api/{{ route }}?filter[{{ key.name }}]={}", {{ param }}.{{ key.ident }}))
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1)
+        .assert_json_path("data.0.{{ key.name }}", {{ borrow }}{{ param }}.{{ key.ident }});
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn unusable_filters_are_ignored(app: Application) -> laravel::Result<()> {
+    {{ model }}::factory().count(2).create().await?;
+
+    app.get("/api/{{ route }}?filter[not_a_column]=1")
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 2);
+{% if not key.is_text %}
+    app.get("/api/{{ route }}?filter[{{ key.name }}]=invalid")
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 2);
+{% endif %}
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn sort_orders_the_list(app: Application) -> laravel::Result<()> {
+    let {{ table }} = {{ model }}::factory().count(2).create().await?;
+    let mut expected: Vec<_> = {{ table }}.into_iter().map(|{{ param }}| {{ param }}.{{ key.ident }}).collect();
+    expected.sort();
+
+    app.get("/api/{{ route }}?sort={{ key.name }}")
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.{{ key.name }}", {{ borrow }}expected[0]);
+    app.get("/api/{{ route }}?sort=-{{ key.name }}")
+        .await
+        .assert_ok()
+        .assert_json_path("data.0.{{ key.name }}", {{ borrow }}expected[1]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn per_page_is_clamped(app: Application) -> laravel::Result<()> {
+    {{ model }}::factory().count(2).create().await?;
+
+    app.get("/api/{{ route }}?per_page=1")
+        .await
+        .assert_ok()
+        .assert_json_count_at("data", 1);
+    app.get("/api/{{ route }}?per_page=500")
+        .await
+        .assert_ok()
+        .assert_json_path("per_page", 100);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn page_links_keep_the_query_string(app: Application) -> laravel::Result<()> {
+    {{ model }}::factory().count(2).create().await?;
+
+    app.get("/api/{{ route }}?sort={{ key.name }}&per_page=1")
+        .await
+        .assert_ok()
+        .assert_json_path_where("next_page_url", |url: String| {
+            url.contains("sort={{ key.name }}") && url.contains("per_page=1")
+        });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_single_{{ snake }}_is_shown(app: Application) -> laravel::Result<()> {
+    let {{ param }} = {{ model }}::factory().create().await?;
+
+    app.get(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
+        .await
+        .assert_ok()
+        .assert_json_path("{{ key.name }}", {{ borrow }}{{ param }}.{{ key.ident }});
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_missing_{{ snake }}_is_not_found(app: Application) {
+    app.get("/api/{{ route }}/{{ key.missing }}").await.assert_not_found();
+}
+{% if has_payload %}
+
+#[laravel::test]
+async fn a_new_{{ snake }}_is_created(app: Application) -> laravel::Result<()> {
+    let payload = {{ payload }};
+
+    app.post("/api/{{ route }}").json(&payload).await.assert_created();
+
+{% if tests.stored %}
+    let stored = json!({
+{% for name in tests.stored %}
+        "{{ name }}": payload["{{ name }}"],
+{% endfor %}
+    });
+    app.assert_database_has("{{ table }}", stored).await;
+{% else %}
+    app.assert_database_count("{{ table }}", 1).await;
+{% endif %}
+
+    Ok(())
+}
+{% endif %}
+{% if tests.required %}
+
+#[laravel::test]
+async fn missing_fields_are_rejected(app: Application) {
+    app.post("/api/{{ route }}")
+        .json(json!({}))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&[{% for name in tests.required %}"{{ name }}"{% if not loop.last %}, {% endif %}{% endfor %}]);
+}
+{% endif %}
+{% if has_payload %}
+{% if tests.unknown_parent %}
+
+#[laravel::test]
+async fn an_unknown_parent_is_rejected(app: Application) -> laravel::Result<()> {
+    let mut payload = {{ payload }};
+    payload["{{ tests.unknown_parent.name }}"] = json!({{ tests.unknown_parent.value }});
+
+    app.post("/api/{{ route }}")
+        .json(&payload)
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["{{ tests.unknown_parent.name }}"]);
+
+    Ok(())
+}
+{% endif %}
+{% for check in checks %}
+
+#[laravel::test]
+async fn an_unknown_{{ check.ident }}_id_is_rejected(app: Application) -> laravel::Result<()> {
+    let mut payload = {{ payload }};
+    payload["{{ check.name }}_type"] = json!("{{ check.kind }}");
+    payload["{{ check.name }}_id"] = json!({{ check.missing }});
+
+    app.post("/api/{{ route }}")
+        .json(&payload)
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["{{ check.name }}_id"]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_incomplete_{{ check.ident }}_is_rejected(app: Application) -> laravel::Result<()> {
+    let {{ param }} = {{ model }}::factory().create().await?;
+    let mut payload = {{ payload }};
+    payload["{{ check.name }}_type"] = json!("{{ check.kind }}");
+    payload["{{ check.name }}_id"] = json!(null);
+
+    app.post("/api/{{ route }}")
+        .json(&payload)
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["{{ check.name }}_id"]);
+    app.patch(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
+        .json(json!({ "{{ check.name }}_type": "{{ check.kind }}" }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["{{ check.name }}_id"]);
+
+    Ok(())
+}
+{% endfor %}
+{% if tests.choice %}
+
+#[laravel::test]
+async fn an_invalid_choice_is_rejected(app: Application) -> laravel::Result<()> {
+    let mut payload = {{ payload }};
+    payload["{{ tests.choice }}"] = json!("not-a-choice");
+
+    app.post("/api/{{ route }}")
+        .json(&payload)
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["{{ tests.choice }}"]);
+
+    Ok(())
+}
+{% endif %}
+{% if tests.unique %}
+
+#[laravel::test]
+async fn a_duplicate_value_is_rejected(app: Application) -> laravel::Result<()> {
+    let existing = {{ model }}::factory().create().await?;
+    let mut payload = {{ payload }};
+    payload["{{ tests.unique.name }}"] = json!(existing.{{ tests.unique.value }});
+
+    app.post("/api/{{ route }}")
+        .json(&payload)
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["{{ tests.unique.name }}"]);
+
+    Ok(())
+}
+{% endif %}
+{% for sync in syncs %}
+
+#[laravel::test]
+async fn {{ sync.relation }}_are_synced(app: Application) -> laravel::Result<()> {
+    let related = {{ sync.model }}::factory().count(2).create().await?;
+    let mut payload = {{ payload }};
+    payload["{{ sync.field }}"] = json!([related[0].{{ sync.key }}, related[1].{{ sync.key }}]);
+
+    app.post("/api/{{ route }}").json(&payload).await.assert_created();
+    app.assert_database_count("{{ sync.table }}", 2).await;
+
+    let {{ param }} = {{ model }}::query().first_or_fail().await?;
+    app.patch(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
+        .json(json!({ "{{ sync.field }}": [related[0].{{ sync.key }}] }))
+        .await
+        .assert_ok();
+    app.assert_database_count("{{ sync.table }}", 1).await;
+
+    Ok(())
+}
+{% endfor %}
+{% endif %}
+
+#[laravel::test]
+async fn an_existing_{{ snake }}_is_updated(app: Application) -> laravel::Result<()> {
+    let {{ param }} = {{ model }}::factory().create().await?;
+
+{% if tests.update %}
+    app.patch(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
+        .json(json!({ "{{ tests.update.name }}": {{ tests.update.value }} }))
+        .await
+        .assert_ok()
+        .assert_json_path("{{ tests.update.name }}", {{ tests.update.value }});
+
+    app.assert_database_has("{{ table }}", json!({ "{{ tests.update.name }}": {{ tests.update.value }} }))
+        .await;
+{% else %}
+    app.patch(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
+        .json(json!({}))
+        .await
+        .assert_ok();
+{% endif %}
+
+    Ok(())
+}
+{% if tests.invalid_update %}
+
+#[laravel::test]
+async fn an_invalid_update_is_rejected(app: Application) -> laravel::Result<()> {
+    let {{ param }} = {{ model }}::factory().create().await?;
+
+    app.patch(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
+        .json(json!({ "{{ tests.invalid_update.name }}": {{ tests.invalid_update.value }} }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["{{ tests.invalid_update.name }}"]);
+
+    Ok(())
+}
+{% endif %}
+
+#[laravel::test]
+async fn an_existing_{{ snake }}_is_deleted(app: Application) -> laravel::Result<()> {
+    let {{ param }} = {{ model }}::factory().create().await?;
+
+    app.delete(format!("/api/{{ route }}/{}", {{ param }}.{{ key.ident }}))
+        .await
+        .assert_no_content();
+
+    app.assert_model_missing(&{{ param }}).await;
+
+    Ok(())
+}

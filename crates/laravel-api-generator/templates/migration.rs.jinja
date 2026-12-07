@@ -1,0 +1,11 @@
+use laravel::db::AnyTransaction;
+
+pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+    tx.schema()
+        .create("{{ name }}", |table| {
+{% for column in columns %}
+            {{ column }};
+{% endfor %}
+        })
+        .await
+}

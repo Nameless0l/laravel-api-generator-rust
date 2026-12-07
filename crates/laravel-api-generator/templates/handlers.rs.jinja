@@ -1,0 +1,141 @@
+{% set input = "&input" if syncs or checks else "input" %}
+{% for line in handler_imports %}
+{{ line }}
+{% endfor %}
+
+const PER_PAGE: u64 = 15;
+const MAX_PER_PAGE: u64 = 100;
+const SORTABLE: &[&str] = &{{ sorts }};
+
+#[laravel::query]
+pub struct {{ model }}Index {
+    #[default]
+    pub filter: serde_json::Map<String, serde_json::Value>,
+    pub sort: Option<String>,
+    pub per_page: Option<u64>,
+}
+
+#[laravel::input(fills = {{ model }})]
+#[validate(anyone)]
+pub struct Store{{ model }} {
+{% for field in store %}
+{% for attr in field.attrs %}
+    {{ attr }}
+{% endfor %}
+    pub {{ field.ident }}: {{ field.ty }},
+{% endfor %}
+}
+
+#[laravel::input(fills = {{ model }})]
+#[validate(anyone)]
+pub struct Update{{ model }} {
+{% for field in update %}
+{% for attr in field.attrs %}
+    {{ attr }}
+{% endfor %}
+    pub {{ field.ident }}: {{ field.ty }},
+{% endfor %}
+}
+
+pub async fn index(Query(query): Query<{{ model }}Index>) -> laravel::Result<Json<Paginator<{{ model }}>>> {
+    laravel::abort_unless({{ model }}Policy::view_any(None), 403)?;
+
+    let mut {{ table }} = {{ model }}::query();
+
+    for (name, value) in &query.filter {
+        let Some(text) = value.as_str() else { continue };
+        let condition = match name.as_str() {
+{% for filter in filters %}
+            "{{ filter.name }}" => {{ filter.value }},
+{% endfor %}
+            _ => None,
+        };
+        {{ table }} = {{ table }}.filter(condition);
+    }
+
+    for token in query.sort.as_deref().unwrap_or_default().split(',') {
+        let (name, descending) = match token.strip_prefix('-') {
+            Some(name) => (name, true),
+            None => (token, false),
+        };
+        if let Some(column) = SORTABLE.iter().find(|column| **column == name) {
+            let column = col(column);
+            {{ table }} = {{ table }}.order_by(if descending { column.desc() } else { column.asc() });
+        }
+    }
+
+    let per_page = query.per_page.unwrap_or(PER_PAGE).clamp(1, MAX_PER_PAGE);
+    let {{ table }} = {{ table }}.order_by({{ model }}::{{ key.ident }}.desc()).paginate(per_page).await?;
+
+    Ok(Json({{ table }}.with_query_string()))
+}
+
+pub async fn show({{ param }}: {{ model }}) -> laravel::Result<Json<{{ model }}>> {
+    laravel::abort_unless({{ model }}Policy::view(None, &{{ param }}), 403)?;
+
+    Ok(Json({{ param }}))
+}
+
+pub async fn store(Valid(input): Valid<Store{{ model }}>) -> laravel::Result<Created<{{ model }}>> {
+    laravel::abort_unless({{ model }}Policy::create(None), 403)?;
+
+{% for check in checks %}
+    let {{ check.ident }}_type = check_{{ check.ident }}(input.{{ check.ident }}_type.as_deref(), input.{{ check.ident }}_id{{ check.borrow }}).await?;
+{% endfor %}
+{% if checks %}
+
+{% endif %}
+    let {{ param }} = create!({{ model }} { {% for check in checks %}{{ check.ident }}_type, {% endfor %}..{{ input }} }).await?;
+{% for sync in syncs %}
+    if let Some(ids) = input.{{ sync.field }}.present() {
+        {{ param }}.{{ sync.relation }}().sync(ids).await?;
+    }
+{% endfor %}
+
+    Ok(Created({{ param }}))
+}
+
+pub async fn update(mut {{ param }}: {{ model }}, Valid(input): Valid<Update{{ model }}>) -> laravel::Result<Json<{{ model }}>> {
+    laravel::abort_unless({{ model }}Policy::update(None, &{{ param }}), 403)?;
+
+{% if checks %}
+    let mut changes = {{ param }}.update().fill(&input);
+{% for check in checks %}
+    if !input.{{ check.ident }}_type.is_missing() || !input.{{ check.ident }}_id.is_missing() {
+        let name = input.{{ check.ident }}_type.present().and_then(Option::as_deref);
+        let id = input.{{ check.ident }}_id.present(){{ check.present }};
+        changes = changes.{{ check.ident }}_type(check_{{ check.ident }}(name, id).await?).{{ check.ident }}_id(id);
+    }
+{% endfor %}
+    changes.await?;
+{% else %}
+    update!({{ param }} { ..{{ input }} }).await?;
+{% endif %}
+{% for sync in syncs %}
+    if let Some(ids) = input.{{ sync.field }}.present() {
+        {{ param }}.{{ sync.relation }}().sync(ids).await?;
+    }
+{% endfor %}
+
+    Ok(Json({{ param }}))
+}
+
+pub async fn destroy({{ param }}: {{ model }}) -> laravel::Result<NoContent> {
+    laravel::abort_unless({{ model }}Policy::delete(None, &{{ param }}), 403)?;
+
+    {{ param }}.delete().await?;
+
+    Ok(NoContent)
+}
+{% for check in checks %}
+
+async fn check_{{ check.ident }}(name: Option<&str>, id: Option<{{ check.id }}>) -> laravel::Result<Option<MorphType<{{ check.model }}>>> {
+    let kind = name.and_then(MorphType::parse);
+    match (kind, id) {
+        (Some(_), None) => invalid!({{ check.id_key }} => "The {{ check.label }} id field is required when {{ check.label }} type is present."),
+        (None, Some(_)) => invalid!({{ check.type_key }} => "The {{ check.label }} type field is required when {{ check.label }} id is present."),
+        (Some(kind), Some(id)) if {{ check.model }}::find(kind, id{{ check.owned }}).await?.is_none() => invalid!({{ check.id_key }} => "The selected {{ check.label }} id is invalid."),
+        _ => Ok(kind),
+    }
+}
+{% endfor %}

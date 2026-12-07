@@ -1,0 +1,240 @@
+use std::io::Write;
+use std::num::NonZero;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+
+use minijinja::syntax::SyntaxConfig;
+use minijinja::{Environment, UndefinedBehavior, value};
+use serde::Serialize;
+
+use crate::graph::Graph;
+use crate::view::{Table, tables, view};
+use crate::{GeneratorError, Warning};
+
+const TEMPLATES: [(&str, &str); 5] = [
+    ("migration", include_str!("../templates/migration.rs.jinja")),
+    ("model", include_str!("../templates/model.rs.jinja")),
+    ("handlers", include_str!("../templates/handlers.rs.jinja")),
+    ("seeder", include_str!("../templates/seeder.rs.jinja")),
+    ("tests", include_str!("../templates/tests.rs.jinja")),
+];
+
+#[derive(Debug)]
+pub struct Rendered {
+    pub kind: &'static str,
+    pub path: String,
+    pub owners: Vec<String>,
+    pub table: Option<Table>,
+    pub content: String,
+}
+
+#[derive(Debug)]
+pub struct Output {
+    pub files: Vec<Rendered>,
+    pub warnings: Vec<Warning>,
+}
+
+pub fn render(graph: &Graph, app: &Path) -> Result<Output, GeneratorError> {
+    let env = environment()?;
+    let mut warnings = Vec::new();
+    let mut files = Vec::new();
+
+    for table in tables(graph) {
+        files.push(Rendered {
+            kind: "migration",
+            path: String::new(),
+            owners: table.owners.clone(),
+            content: fill(&env, "migration", &table)?,
+            table: Some(table),
+        });
+    }
+    for entity in &graph.entities {
+        if entity.soft_deletes {
+            let message = format!(
+                "{}: soft deletes are not generated yet, rows are deleted for good",
+                entity.name
+            );
+            warnings.push(Warning::about(&entity.name, "unsupported_option", message));
+        }
+        let view = view(graph, entity, &mut warnings);
+        let names = &view.names;
+        for (kind, path) in [
+            ("model", format!("src/models/{}.rs", names.file)),
+            ("handlers", format!("src/http/handlers/{}.rs", names.table)),
+            ("seeder", format!("database/seeders/{}.rs", names.table)),
+            ("tests", format!("tests/{}.rs", names.table)),
+        ] {
+            files.push(Rendered {
+                kind,
+                path,
+                owners: vec![entity.name.clone()],
+                table: None,
+                content: fill(&env, kind, &view)?,
+            });
+        }
+    }
+
+    let workers = thread::available_parallelism().map_or(1, NonZero::get);
+    let share = files.len().div_ceil(workers).max(1);
+    thread::scope(|scope| {
+        for files in files.chunks_mut(share) {
+            scope.spawn(move || {
+                for file in files {
+                    file.content = format_rust(&file.content, app);
+                }
+            });
+        }
+    });
+    Ok(Output { files, warnings })
+}
+
+pub fn format_rust(source: &str, app: &Path) -> String {
+    rustfmt(source, app).unwrap_or_else(|| source.to_string())
+}
+
+fn rustfmt(source: &str, app: &Path) -> Option<String> {
+    let mut child = Command::new("rustfmt")
+        .args(["--edition", "2024"])
+        .current_dir(app)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    child.stdin.take()?.write_all(source.as_bytes()).ok()?;
+    let output = child.wait_with_output().ok()?;
+    let formatted = String::from_utf8(output.stdout).ok()?;
+    (output.status.success() && !formatted.is_empty()).then(|| formatted.replace("\r\n", "\n"))
+}
+
+fn environment() -> Result<Environment<'static>, minijinja::Error> {
+    let mut env = Environment::new();
+    env.set_syntax(
+        SyntaxConfig::builder()
+            .trim_blocks(true)
+            .lstrip_blocks(true)
+            .keep_trailing_newline(true)
+            .build()?,
+    );
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
+    for (name, source) in TEMPLATES {
+        env.add_template(name, source)?;
+    }
+    Ok(env)
+}
+
+fn fill(env: &Environment<'static>, template: &str, context: &impl Serialize) -> Result<String, GeneratorError> {
+    Ok(env.get_template(template)?.render(value::Serde(context))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+    use crate::graph::{USER, resolve};
+    use crate::naming::RESERVED_TYPES;
+    use crate::schema::parse_schema;
+
+    const STANDARD: [&str; 10] = [
+        "Box", "Err", "None", "Ok", "Option", "Result", "Self", "Some", "String", "Vec",
+    ];
+    const PRELUDES: [&str; 6] = ["Application", "Enum", "Json", "Query", "Router", "Valid"];
+
+    fn resolved(yaml: &str) -> (Graph, Output) {
+        let graph = resolve(parse_schema(yaml, "api-schema.yaml").unwrap().entities).unwrap();
+        let output = render(&graph, Path::new(".")).unwrap();
+        (graph, output)
+    }
+
+    fn words(text: &str) -> BTreeSet<&str> {
+        text.split(|c: char| !c.is_alphanumeric() && c != '_').collect()
+    }
+
+    fn check(file: &Rendered, models: &BTreeSet<String>) {
+        let name = format!("{} {}", file.kind, file.path);
+        assert!(
+            rustfmt(&file.content, Path::new(".")).is_some(),
+            "{name}
+{}",
+            file.content
+        );
+
+        let statements = file.content.split_inclusive(';');
+        let uses: Vec<&str> = statements
+            .take_while(|part| part.trim_start().starts_with("use "))
+            .collect();
+        let body = &file.content[uses.concat().len()..];
+        let used = words(body);
+        let imported: BTreeSet<&str> = uses
+            .iter()
+            .flat_map(|import| import.rsplit("::").next().unwrap_or_default().split(','))
+            .map(|name| name.trim_matches(|c: char| "{};".contains(c) || c.is_whitespace()))
+            .filter(|name| !name.is_empty())
+            .collect();
+
+        let spans = body.contains(".days()");
+        assert!(
+            !spans || imported.contains("ToSpan") || imported.contains("*"),
+            "{name} does not import ToSpan"
+        );
+        for import in &imported {
+            let by_method = *import == "ToSpan" && spans;
+            assert!(
+                *import == "*" || by_method || used.contains(import),
+                "{name} does not use {import}"
+            );
+        }
+        for word in used {
+            let known = STANDARD.contains(&word) || (PRELUDES.contains(&word) && imported.contains("*"));
+            let defined = body.contains(&format!("struct {word}")) || body.contains(&format!("enum {word}"));
+            let needed = RESERVED_TYPES.contains(&word) || models.contains(word);
+            assert!(
+                !needed || known || defined || imported.contains(word),
+                "{name} does not import {word}"
+            );
+        }
+    }
+
+    #[test]
+    fn unusual_entities_give_files_that_import_what_they_use() {
+        let (graph, output) = resolved(
+            "
+entities:
+  Plan: { fields: { code: string primary } }
+  Mark: { fields: { plan_code: string }, relations: { plan: belongsTo Plan } }
+  Switch: { fields: { type: boolean, seen_on: date }, relations: { owner: belongsTo User } }
+  Event:
+    fields: { self: date unique, match: json, opens: time nullable, kind: 'enum(self,2nd) nullable' }
+    relations: { plan: belongsTo Plan, related: belongsToMany Related, about: morphTo }
+  Related: { fields: { token: uuid primary, weight: decimal default=1 }, relations: { events: morphMany Event } }
+",
+        );
+        let mut models: BTreeSet<String> = graph.entities.iter().flat_map(|entity| graph.exports(entity)).collect();
+        models.insert(USER.to_string());
+        assert_eq!(output.files.len(), 5 * 5 + 1);
+        for file in &output.files {
+            check(file, &models);
+        }
+    }
+
+    #[test]
+    fn warns_about_what_it_does_not_generate() {
+        let (_, output) = resolved(
+            r"
+entities:
+  Ticket:
+    softDeletes: true
+    fields: { id: { type: bigint, primary: true, rules: 'min:10' }, code: { type: string, rules: 'regex:/\bx\B/' } }
+",
+        );
+        let codes: Vec<&str> = output.warnings.iter().map(|warning| warning.code.as_str()).collect();
+        assert_eq!(codes, ["unsupported_option", "unsupported_rule", "incomplete_tests"]);
+        let tests = &output.files.last().unwrap().content;
+        assert!(
+            !tests.contains("payload") && tests.contains("missing_fields_are_rejected"),
+            "{tests}"
+        );
+    }
+}
