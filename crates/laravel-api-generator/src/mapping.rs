@@ -1,9 +1,8 @@
 use crate::graph::{Key, KeyType, Link};
 use crate::naming::{rust_ident, variant_name};
-use crate::rules::{decimal_size, lengths};
+use crate::rules::{LONGEST_STRING, decimal_size, lengths};
 use crate::{Field, FieldType};
 
-const LONGEST_STRING: usize = 1_000;
 const LONGEST_TEXT: usize = 16_383;
 
 pub fn rust_type(field: &Field, enum_name: &str) -> String {
@@ -67,8 +66,16 @@ pub fn column(field: &Field) -> String {
     column
 }
 
+pub(crate) fn integer_literal(number: i64) -> String {
+    if i32::try_from(number).is_ok() {
+        number.to_string()
+    } else {
+        format!("{number}_i64")
+    }
+}
+
 pub(crate) fn default_literal(field: &Field, default: &str) -> String {
-    let whole = default.parse::<i64>().map(|number| number.to_string());
+    let whole = default.parse::<i64>().map(integer_literal);
     match field.ty {
         FieldType::Boolean => matches!(default, "true" | "1").to_string(),
         FieldType::Integer | FieldType::Bigint => whole.unwrap_or_default(),
@@ -237,6 +244,11 @@ mod tests {
             ("string", "max:2000", r#"table.text("size")"#),
             ("string", "max:20000", r#"table.long_text("size")"#),
             (
+                "string default=new",
+                "max:20000",
+                r#"table.string("size").length(1000).default("new")"#,
+            ),
+            (
                 "string unique",
                 "max:2000",
                 r#"table.string("size").length(768).unique()"#,
@@ -269,6 +281,10 @@ mod tests {
         assert_eq!(
             column_of("views", "integer default=0"),
             r#"table.integer("views").default(0)"#
+        );
+        assert_eq!(
+            column_of("stock", "bigint default=5000000000"),
+            r#"table.big_integer("stock").default(5000000000_i64)"#
         );
         assert_eq!(
             column_of("price", "decimal default=0"),

@@ -1,5 +1,9 @@
+use heck::ToSnakeCase;
+
 use crate::naming::{is_identifier, names, rust_ident};
 use crate::{Field, FieldType, Warning};
+
+pub(crate) const LONGEST_STRING: usize = 1_000;
 
 #[derive(Debug, Default)]
 pub struct Rules {
@@ -82,12 +86,13 @@ pub(crate) fn list(args: &str) -> Vec<&str> {
 pub(crate) fn lengths(field: &Field) -> Range<usize> {
     let (low, high) = intersection(parsed(field).filter_map(|(name, args)| range(name, args)));
     let high = high.or((field.ty == FieldType::String).then_some(255));
-    let indexed = match field.ty {
+    let longest = match field.ty {
         FieldType::String if field.primary => 255,
         FieldType::String if field.unique => 768,
+        FieldType::String if field.default.is_some() => LONGEST_STRING,
         _ => usize::MAX,
     };
-    (low, high.map(|high| high.min(indexed)))
+    (low, high.map(|high| high.min(longest)))
 }
 
 pub(crate) fn needs_bigint(field: &Field) -> bool {
@@ -347,7 +352,29 @@ fn is_scheme(scheme: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
 }
 
-pub(crate) fn pattern(args: &str) -> Option<String> {
+pub(crate) fn split(rules: &str) -> Vec<String> {
+    let mut split: Vec<String> = Vec::new();
+    for part in rules.split('|') {
+        match split.last_mut() {
+            Some(rule) if is_cut_pattern(rule) => *rule = format!("{rule}|{part}"),
+            _ => split.push(part.to_string()),
+        }
+    }
+    let rules = split.iter().map(|rule| rule.trim()).filter(|rule| !rule.is_empty());
+    rules
+        .map(|rule| match rule.split_once(':') {
+            Some((name, args)) => format!("{}:{args}", name.to_snake_case()),
+            None => rule.to_snake_case(),
+        })
+        .collect()
+}
+
+fn is_cut_pattern(rule: &str) -> bool {
+    let (name, args) = rule.split_once(':').unwrap_or((rule, ""));
+    matches!(name.to_snake_case().as_str(), "regex" | "not_regex") && delimited(args.trim()).is_none()
+}
+
+fn delimited(args: &str) -> Option<(char, &str, &str)> {
     let open = args.chars().next()?;
     let close = match open {
         '(' => ')',
@@ -357,6 +384,12 @@ pub(crate) fn pattern(args: &str) -> Option<String> {
         other => other,
     };
     let (body, flags) = args[open.len_utf8()..].rsplit_once(close)?;
+    let is_escaped = (body.len() - body.trim_end_matches('\\').len()) % 2 == 1;
+    (!is_escaped && flags.chars().all(|flag| flag.is_ascii_alphabetic())).then_some((open, body, flags))
+}
+
+pub(crate) fn pattern(args: &str) -> Option<String> {
+    let (open, body, flags) = delimited(args)?;
     let inline: String = flags.chars().filter(|flag| !matches!(flag, 'u' | 'D')).collect();
     if !inline.chars().all(|flag| matches!(flag, 'i' | 'm' | 's' | 'x')) {
         return None;
@@ -468,6 +501,20 @@ mod tests {
             assert_eq!(rules_of("text", &[rule]).warnings.len(), 1, "{rule}");
         }
         assert_eq!(rules_of("text unique", &["unique:archives"]).warnings.len(), 1);
+    }
+
+    #[test]
+    fn cuts_the_rules_at_the_pipes_outside_a_pattern() {
+        let same = |text: &str, rules: &[&str]| assert_eq!(split(text), rules, "{text}");
+        same("min:3| max:10 |", &["min:3", "max:10"]);
+        same("Min:3|requiredIf:a,b", &["min:3", "required_if:a,b"]);
+        same(
+            "min:1|regex:/^(a | b)$/i|max:3",
+            &["min:1", "regex:/^(a | b)$/i", "max:3"],
+        );
+        same(r"not_regex:/^a\/|b$/ |max:3", &[r"not_regex:/^a\/|b$/", "max:3"]);
+        same("regex:{^(a|b)$}|max:3", &["regex:{^(a|b)$}", "max:3"]);
+        same("regex:/^a|max:3", &["regex:/^a|max:3"]);
     }
 
     #[test]

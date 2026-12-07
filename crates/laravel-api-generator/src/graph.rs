@@ -344,8 +344,7 @@ fn absorb_foreign_key_fields(
 ) -> Result<BTreeSet<String>, GeneratorError> {
     let mut optional = BTreeSet::new();
     for entity in entities {
-        for relation in of_kind(&entity.relations, RelationKind::BelongsTo) {
-            let column = relation.foreign_key.as_deref().unwrap_or_default();
+        for (relation, column) in entity.relations.iter().flat_map(own_columns) {
             let Some(index) = entity.fields.iter().position(|field| field.name == column) else {
                 continue;
             };
@@ -354,10 +353,11 @@ fn absorb_foreign_key_fields(
                 let reason = format!("its foreign key '{column}' cannot also be the primary key");
                 return Err(invalid(&entity.name, relation, reason));
             }
-            if field.nullable {
+            if field.nullable && relation.kind == RelationKind::BelongsTo {
                 optional.insert(label(&entity.name, relation));
             }
-            if field.unique || field.default.is_some() || !field.rules.is_empty() {
+            let is_enum = matches!(field.ty, FieldType::Enum(_));
+            if field.unique || field.default.is_some() || !field.rules.is_empty() || is_enum {
                 let message = format!(
                     "{}.{column}: the relation '{}' creates this column, only 'nullable' was kept from the field",
                     entity.name, relation.name
@@ -367,6 +367,17 @@ fn absorb_foreign_key_fields(
         }
     }
     Ok(optional)
+}
+
+fn own_columns(relation: &Relation) -> Vec<(&Relation, String)> {
+    let columns = match relation.kind {
+        RelationKind::BelongsTo => vec![relation.foreign_key.clone().unwrap_or_default()],
+        RelationKind::MorphTo => ["type", "id"]
+            .map(|part| format!("{}_{part}", naming::snake(&relation.name)))
+            .to_vec(),
+        _ => Vec::new(),
+    };
+    columns.into_iter().map(|column| (relation, column)).collect()
 }
 
 fn resolve_morphs(entities: &mut [Entity], keys: &Keys) -> Result<BTreeMap<String, Morph>, GeneratorError> {
@@ -829,8 +840,32 @@ entities:
         assert_eq!(parent(&optional, "Post").link, Link::Optional);
         assert_eq!(optional.entity("Post").unwrap().fields.len(), 1);
         assert_eq!(codes(&optional), [""; 0]);
+        for settings in ["unique", "default=1"] {
+            assert_eq!(
+                codes(&graph(&yaml.replace("nullable", settings))),
+                ["foreign_key_field"]
+            );
+        }
         assert_eq!(
-            codes(&graph(&yaml.replace("nullable", "unique"))),
+            codes(&graph(&yaml.replace("bigint nullable", "enum(a)"))),
+            ["foreign_key_field"]
+        );
+    }
+
+    #[test]
+    fn declared_morph_columns_leave_the_entity() {
+        let yaml = "
+entities:
+  Post: { fields: { title: string }, relations: { remarks: morphMany Remark } }
+  Remark:
+    fields: { body: text, remarkable_id: bigint nullable, remarkable_type: string nullable }
+    relations: { remarkable: morphTo }
+";
+        let absorbed = graph(yaml);
+        assert_eq!(absorbed.entity("Remark").unwrap().fields.len(), 1);
+        assert_eq!(codes(&absorbed), [""; 0]);
+        assert_eq!(
+            codes(&graph(&yaml.replace("string nullable", "enum(post)"))),
             ["foreign_key_field"]
         );
     }

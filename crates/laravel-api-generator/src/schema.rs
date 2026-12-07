@@ -3,6 +3,7 @@ use serde_yaml_ng::Value;
 
 use crate::fields::{check_field, parse_shorthand};
 use crate::naming::{capitalized, is_identifier, model_name};
+use crate::rules::split;
 use crate::{Entity, Field, FieldType, GeneratorError, Relation, RelationKind, Warning};
 
 #[derive(Debug)]
@@ -137,16 +138,11 @@ fn parse_field(entity: &str, name: &str, spec: &Value, warnings: &mut Vec<Warnin
             if let Some(default) = spec.get("default").filter(|default| !default.is_null()) {
                 field.default = Some(scalar(default));
             }
-            let rules: Vec<String> = match spec.get("rules") {
-                Some(Value::String(rules)) => rules.split('|').map(String::from).collect(),
-                Some(Value::Sequence(rules)) => rules.iter().map(scalar).collect(),
+            field.rules = match spec.get("rules") {
+                Some(Value::Sequence(rules)) => rules.iter().flat_map(|rules| split(&scalar(rules))).collect(),
+                Some(Value::String(rules)) => split(rules),
                 _ => Vec::new(),
             };
-            field.rules = rules
-                .iter()
-                .map(|rule| rule.trim().to_string())
-                .filter(|rule| !rule.is_empty())
-                .collect();
             check_field(&field)?;
             Ok(field)
         }
@@ -284,7 +280,7 @@ entities:
       active: { type: boolean, default: false }
       level: { enum: [1, 2], default: 2 }
       note: { type: text, default: null, nullable: true, rules: '' }
-      code: { rules: [min:3, 'regex:/^a|b$/'], unique: true }
+      code: { rules: [min:3, 'regex:/^a|b$/|max:9'], unique: true }
 ",
         );
         let plan = &schema.entities[0];
@@ -293,7 +289,7 @@ entities:
         assert_eq!(field(plan, "note").default, None);
         assert!(field(plan, "note").nullable && field(plan, "note").rules.is_empty());
         assert_eq!(field(plan, "code").ty, FieldType::String);
-        assert_eq!(field(plan, "code").rules, ["min:3", "regex:/^a|b$/"]);
+        assert_eq!(field(plan, "code").rules, ["min:3", "regex:/^a|b$/", "max:9"]);
         assert_eq!(schema.warnings, []);
     }
 

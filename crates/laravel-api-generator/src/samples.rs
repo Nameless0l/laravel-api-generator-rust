@@ -2,6 +2,7 @@ use chrono::NaiveDate;
 use regex::Regex;
 use regex_syntax::hir::{Class, Hir, HirKind};
 
+use crate::mapping::integer_literal;
 use crate::naming::rust_ident;
 use crate::rules::{
     Range, applied, args_of, has_rule, integers, lengths, list, pattern, reals, strftime, written_places,
@@ -36,7 +37,7 @@ pub fn sample(field: &Field, changed: bool) -> Option<String> {
         FieldType::String | FieldType::Text => format!("{:?}", text_sample(field, changed)?),
         FieldType::Integer | FieldType::Bigint => {
             let step = args_of(field, "multiple_of").and_then(|args| args.parse().ok());
-            pick([1, 7], integers(field), step.unwrap_or(1), changed)?.to_string()
+            integer_literal(pick([1, 7], integers(field), step.unwrap_or(1), changed)?)
         }
         FieldType::Float | FieldType::Decimal => real_sample(field, changed)?,
         FieldType::Boolean if has_rule(field, "accepted") => "true".to_string(),
@@ -295,6 +296,7 @@ mod tests {
         assert_eq!(samples("integer", "min:18"), ["18", "19"]);
         assert_eq!(samples("integer", "max:0"), ["0", "-1"]);
         assert_eq!(samples("integer", "digits:4|multiple_of:12"), ["1008", "1020"]);
+        assert_eq!(samples("bigint", "digits:11"), ["10000000000_i64", "10000000001_i64"]);
         assert_eq!(samples("float", "between:0,2"), ["1.5", "2.0"]);
         assert_eq!(samples("float", "multiple_of:0.25"), ["1.5", "2.5"]);
         assert_eq!(samples("decimal", ""), [r#""9.99""#, r#""12.50""#]);
